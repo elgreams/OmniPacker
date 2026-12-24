@@ -58,6 +58,7 @@ ls -la
 cd "$PROJECT_ROOT"
 echo ""
 echo "Starting Tauri build..."
+export LINUXDEPLOY_OUTPUT_VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 npm run tauri build -- --target x86_64-unknown-linux-gnu
 
 echo ""
