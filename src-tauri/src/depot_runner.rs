@@ -69,6 +69,9 @@ pub struct JobMetadata {
     /// mismatch makes DepotDownloader exit with an error, which fails the job.
     #[serde(default)]
     pub verify_download: bool,
+    /// Add steam_appid.txt to the game folder if the game doesn't come with one.
+    #[serde(default)]
+    pub add_appid_file: bool,
     #[serde(default)]
     pub skip_compression: bool,
     #[serde(default)]
@@ -2263,10 +2266,20 @@ fn run_depotdownloader_worker(
                 emit_status(&app_handle_clone, "finalizing", None, &job_id_for_monitor);
 
                 let compression_enabled = !job_for_monitor.skip_compression;
+                let launch_options = job_for_monitor.add_appid_file.then(|| {
+                    let (os, arch) = map_os_selection(&job_for_monitor.os);
+                    crate::steamcmd_api::fetch_launch_options(
+                        &job_for_monitor.app_id,
+                        os,
+                        arch,
+                        &job_for_monitor.branch,
+                    )
+                });
                 match finalize_job(
                     &app_handle_clone,
                     &job_id_for_monitor,
                     compression_enabled,
+                    launch_options.as_deref(),
                 ) {
                     Ok(finalized) => {
                         let output_path = finalized.path;
@@ -2278,6 +2291,9 @@ fn run_depotdownloader_worker(
                         );
                         for line in describe_depot_collisions(&finalized.collisions) {
                             emit_log(&app_handle_clone, "system", &line, &job_id_for_monitor);
+                        }
+                        if let Some(note) = &finalized.appid_file_note {
+                            emit_log(&app_handle_clone, "system", note, &job_id_for_monitor);
                         }
                         if let Ok(metadata) =
                             JobMetadataFile::read_from_dir(&staging_dir_for_monitor)
@@ -4046,6 +4062,7 @@ mod tests {
             test_archive: false,
             create_checksum_file: false,
             verify_download: false,
+            add_appid_file: false,
             uploader_name: String::new(),
             upload_date: String::new(),
             template_profiles: Vec::new(),

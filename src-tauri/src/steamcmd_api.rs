@@ -236,6 +236,81 @@ pub fn fetch_install_dir(appid: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// One way Steam can start a game (`config.launch`). Paths are relative to the
+/// install folder and may use backslashes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaunchOption {
+    pub executable: String,
+    pub working_dir: Option<String>,
+}
+
+/// Returns the ways Steam starts the game itself on `os`/`arch` (as in
+/// DepotDownloader's -os and -osarch), best match first. Empty on any failure.
+pub fn fetch_launch_options(appid: &str, os: &str, arch: &str, branch: &str) -> Vec<LaunchOption> {
+    match fetch_appinfo(appid) {
+        Ok(data) => parse_launch_options(&data, os, arch, branch),
+        Err(err) => {
+            debug_eprintln!("[STEAMCMD] launch lookup unavailable for {}: {}", appid, err);
+            Vec::new()
+        }
+    }
+}
+
+/// Pure parser behind [`fetch_launch_options`]. Skips entries that don't start
+/// the game: other platforms and branches, DLC extras such as artbooks, and
+/// dedicated servers, manuals and the like.
+fn parse_launch_options(app_data: &Value, os: &str, arch: &str, branch: &str) -> Vec<LaunchOption> {
+    let Some(launch) = app_data
+        .get("config")
+        .and_then(|c| c.get("launch"))
+        .and_then(|l| l.as_object())
+    else {
+        return Vec::new();
+    };
+
+    // Steam calls the public branch "default" here.
+    let on_branch = |key: &str| {
+        let key = key.trim();
+        key.eq_ignore_ascii_case(branch)
+            || (key.eq_ignore_ascii_case("default")
+                && (branch.is_empty() || branch.eq_ignore_ascii_case("public")))
+    };
+
+    let mut options: Vec<((bool, bool, u64), LaunchOption)> = launch
+        .iter()
+        .filter_map(|(index, entry)| {
+            let text = |v: Option<&Value>| {
+                v.and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let config = |key: &str| text(entry.get("config").and_then(|c| c.get(key)));
+
+            let wrong_os = config("oslist").is_some_and(|l| !l.split(',').any(|o| o.trim() == os));
+            let wrong_branch = config("betakey").is_some_and(|l| !l.split(',').any(on_branch));
+            let kind = text(entry.get("type")).unwrap_or_default();
+            // "option1", "option2"...: choices Steam offers when you press Play.
+            let is_choice = kind.starts_with("option");
+            let not_the_game = config("ownsdlc").is_some()
+                || !(is_choice || matches!(kind.as_str(), "" | "default" | "none"));
+            if wrong_os || wrong_branch || not_the_game {
+                return None;
+            }
+
+            let wrong_arch = config("osarch").is_some_and(|a| a != arch);
+            Some((
+                (is_choice, wrong_arch, index.parse().unwrap_or(u64::MAX)),
+                LaunchOption {
+                    executable: text(entry.get("executable"))?,
+                    working_dir: text(entry.get("workingdir")),
+                },
+            ))
+        })
+        .collect();
+    options.sort_by_key(|(rank, _)| *rank);
+    options.into_iter().map(|(_, option)| option).collect()
+}
+
 /// One depot as shown in the advanced depot picker.
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -664,6 +739,64 @@ mod tests {
         assert_eq!(parse_branch_buildid(&data, "").as_deref(), Some("25446194"));
         assert_eq!(parse_branch_buildid(&data, "Beta").as_deref(), Some("25500000"));
         assert_eq!(parse_branch_buildid(&data, "missing"), None);
+    }
+
+    #[test]
+    fn launch_options_keep_only_ways_to_start_the_game() {
+        let exes = |launch: Value, os: &str, arch: &str, branch: &str| -> Vec<String> {
+            let data = serde_json::json!({ "config": { "launch": launch } });
+            parse_launch_options(&data, os, arch, branch)
+                .into_iter()
+                .map(|o| o.executable)
+                .collect()
+        };
+
+        // Counter-Strike: Source: matching arch first, beta-only entries skipped.
+        let css = serde_json::json!({
+            "0": { "executable": "cstrike.exe", "config": { "osarch": "32", "oslist": "windows" } },
+            "2": { "executable": "cstrike.sh", "config": { "osarch": "64", "oslist": "linux" } },
+            "4": { "executable": "cstrike_win64.exe", "config": { "osarch": "64", "oslist": "windows" } },
+            "5": { "executable": "hl2.exe", "config": { "betakey": "previous_build", "oslist": "windows" } }
+        });
+        assert_eq!(exes(css.clone(), "windows", "64", "public"), ["cstrike_win64.exe", "cstrike.exe"]);
+        assert_eq!(exes(css.clone(), "linux", "64", "public"), ["cstrike.sh"]);
+        assert!(exes(css.clone(), "windows", "64", "Previous_Build").contains(&"hl2.exe".to_string()));
+
+        // Elden Ring: DLC artbooks have their own entries.
+        let elden = serde_json::json!({
+            "0": { "executable": "Game/start_protected_game.exe", "workingdir": "Game" },
+            "1": { "executable": "ArtbookOST/Artbook.exe", "config": { "ownsdlc": "1896300" } }
+        });
+        assert_eq!(exes(elden, "windows", "64", "public"), ["Game/start_protected_game.exe"]);
+
+        // Sven Co-op: servers and manuals aren't the game. Indexes sort as numbers.
+        let sven = serde_json::json!({
+            "10": { "executable": "later.exe" },
+            "3": { "executable": "svends.exe", "type": "server" },
+            "7": { "executable": "manual/index.html", "type": "manual" },
+            "9": { "executable": "svencoop.exe", "type": "default" }
+        });
+        assert_eq!(exes(sven, "windows", "64", "public"), ["svencoop.exe", "later.exe"]);
+
+        // Schedule I: "default" means the public branch, and keys can be lists.
+        let schedule = serde_json::json!({
+            "0": { "executable": "Schedule I.exe", "config": { "betakey": "default" } },
+            "1": { "executable": "beta.exe", "config": { "betakey": "marketing, beta" } }
+        });
+        assert_eq!(exes(schedule.clone(), "windows", "64", "public"), ["Schedule I.exe"]);
+        assert_eq!(exes(schedule.clone(), "windows", "64", ""), ["Schedule I.exe"]);
+        assert_eq!(exes(schedule, "windows", "64", "beta"), ["beta.exe"]);
+
+        // Car Park Capital: some games only have numbered choices. A normal
+        // entry still comes first.
+        let choices = serde_json::json!({
+            "0": { "executable": "vulkan.sh", "type": "option1" },
+            "1": { "executable": "opengl.sh", "type": "option2" },
+            "2": { "executable": "normal.sh", "type": "default" }
+        });
+        assert_eq!(exes(choices, "linux", "64", "public"), ["normal.sh", "vulkan.sh", "opengl.sh"]);
+
+        assert!(parse_launch_options(&serde_json::json!({}), "windows", "64", "public").is_empty());
     }
 
     #[test]

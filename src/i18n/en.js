@@ -95,6 +95,8 @@ export default {
   "settings.language": "Language:",
   "settings.verifyDownload": "Verify game files after download",
   "settings.verifyDownloadHint": "Stops the job if any file doesn't match Steam's checksums. Adds a few minutes on large games.",
+  "settings.appidFile": "Add steam_appid.txt",
+  "settings.appidFileHint": "Helps some games start without launching them from Steam. Adds a file that isn't part of the original game.",
   "settings.skipCompression": "Skip compression after download",
   "settings.compressionLevel": "Compression level:",
   "settings.compressionLevel.ultra": "Ultra (smallest, slowest)",

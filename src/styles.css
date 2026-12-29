@@ -800,7 +800,7 @@ body.fixed-layout .advanced-depots-modal {
   flex-direction: column;
   gap: 6px;
   break-inside: avoid;
-  margin-bottom: 16px;
+  margin-bottom: 13px;
 }
 
 .settings-label {

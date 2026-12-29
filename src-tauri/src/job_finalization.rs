@@ -10,6 +10,7 @@ use crate::job_staging::resolve_staging_dir;
 use crate::output_conflict::{request_output_conflict_resolution, OutputConflictChoice};
 use crate::output_dir::{resolve_outputs_dir, resolve_scratch_dir};
 use crate::steam_api::{sanitize_game_name, sanitize_install_dir};
+use crate::steamcmd_api::LaunchOption;
 
 /// Result of a successful finalization.
 pub struct FinalizedOutput {
@@ -17,6 +18,8 @@ pub struct FinalizedOutput {
     pub path: PathBuf,
     /// Files one game depot overwrote from another during the merge.
     pub collisions: Vec<DepotCollision>,
+    /// What happened with steam_appid.txt, for the log. None when it's off.
+    pub appid_file_note: Option<String>,
 }
 
 /// A non-shared depot that overwrote files already placed by an earlier depot.
@@ -42,6 +45,8 @@ type DepotTransform = (
 /// * `app_handle` - Tauri application handle
 /// * `job_id` - Unique job identifier
 /// * `compression_enabled` - Whether compression runs after finalization
+/// * `appid_file` - The game's launch options when steam_appid.txt should be
+///   added, None to leave the game files alone
 ///
 /// # Returns
 /// * `Ok(FinalizedOutput)` - Final output directory plus any depot collisions
@@ -56,6 +61,7 @@ pub fn finalize_job(
     app_handle: &AppHandle,
     job_id: &str,
     compression_enabled: bool,
+    appid_file: Option<&[LaunchOption]>,
 ) -> Result<FinalizedOutput, String> {
     // Step 1: Load job.json from staging
     let staging_dir = resolve_staging_dir(app_handle, job_id)?;
@@ -104,8 +110,8 @@ pub fn finalize_job(
     }
 
     // Step 5: Build output in temp directory
-    let (temp_output_path, collisions) =
-        build_temp_output(app_handle, job_id, &staging_dir, &job_metadata)?;
+    let (temp_output_path, collisions, appid_file_note) =
+        build_temp_output(app_handle, job_id, &staging_dir, &job_metadata, appid_file)?;
 
     // Step 6: Remove existing output if overwrite was selected. Any failure
     // here must also drop the freshly assembled temp copy (it holds the whole
@@ -134,6 +140,7 @@ pub fn finalize_job(
         Ok(()) => Ok(FinalizedOutput {
             path: final_output_path,
             collisions,
+            appid_file_note,
         }),
         Err(e) => {
             // Cleanup temp directory on failure
@@ -212,7 +219,8 @@ fn build_temp_output(
     job_id: &str,
     staging_dir: &Path,
     metadata: &JobMetadataFile,
-) -> Result<(PathBuf, Vec<DepotCollision>), String> {
+    appid_file: Option<&[LaunchOption]>,
+) -> Result<(PathBuf, Vec<DepotCollision>, Option<String>), String> {
     // Temp assembly lives in the scratch dir, which is on the same volume as the
     // final outputs dir (a hidden subfolder of the custom output dir, or <base>
     // by default), so the temp → final move stays an atomic rename.
@@ -231,11 +239,12 @@ fn build_temp_output(
     // A failure partway through assembly (most often a full disk while copying
     // the game files) would otherwise leave a game-sized .tmp_<job> copy behind
     // that nothing ever sweeps. Remove it before reporting the error.
-    let collisions = assemble_temp_output(&temp_dir, staging_dir, metadata).inspect_err(|_| {
-        let _ = fs::remove_dir_all(&temp_dir);
-    })?;
+    let (collisions, note) = assemble_temp_output(&temp_dir, staging_dir, metadata, appid_file)
+        .inspect_err(|_| {
+            let _ = fs::remove_dir_all(&temp_dir);
+        })?;
 
-    Ok((temp_dir, collisions))
+    Ok((temp_dir, collisions, note))
 }
 
 /// Fills `temp_dir` with the final Steam-style layout (steamapps/common,
@@ -245,7 +254,8 @@ fn assemble_temp_output(
     temp_dir: &Path,
     staging_dir: &Path,
     metadata: &JobMetadataFile,
-) -> Result<Vec<DepotCollision>, String> {
+    appid_file: Option<&[LaunchOption]>,
+) -> Result<(Vec<DepotCollision>, Option<String>), String> {
     // Determine installdir: must match the on-disk folder name that all non-shared depot
     // files will be merged into. Steam's canonical `config.installdir` (e.g. "The Crust")
     // is the authoritative source and is used verbatim when available — including its spaces,
@@ -285,7 +295,83 @@ fn assemble_temp_output(
         .unwrap_or_else(|| "0".to_string());
     acf_generator::write_shared_depots_acf(&steamapps_dir, metadata, &common_dir, &manifest_map, &depot_sizes, &install_scripts, &shared_buildid)?;
 
-    Ok(collisions)
+    // Last, so the sizes in the .acf only count what Steam ships.
+    let note = appid_file.map(|options| {
+        add_appid_file(&common_dir.join(&install_dir_name), &metadata.appid, options)
+    });
+
+    Ok((collisions, note))
+}
+
+const APPID_FILE: &str = "steam_appid.txt";
+
+/// Writes steam_appid.txt where the game looks for it: the folder Steam starts
+/// it in, else next to its executable. Falls back to the main game folder when
+/// the launch options are missing or don't match the downloaded files. A copy
+/// that came with the game is left as the developer shipped it.
+///
+/// Returns a log line. A failure here is not worth losing the download over.
+fn add_appid_file(game_dir: &Path, appid: &str, launch_options: &[LaunchOption]) -> String {
+    if let Some(existing) = scan_for_file(game_dir, game_dir, APPID_FILE) {
+        return format!("The game already comes with {existing}; left as is.");
+    }
+
+    let target_dir = launch_options
+        .iter()
+        .find_map(|option| launch_dir(game_dir, option))
+        .unwrap_or_else(|| game_dir.to_path_buf());
+    let path = target_dir.join(APPID_FILE);
+    let shown = path.strip_prefix(game_dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+
+    // Just the AppID, without a line break, as Valve's docs describe it.
+    match fs::write(&path, appid) {
+        Ok(()) => format!("Added {shown} to the game folder."),
+        Err(e) => format!("Could not add {shown}: {e}"),
+    }
+}
+
+/// The folder a launch option starts the game in. None when its executable
+/// isn't in the download, e.g. an old build with a different layout.
+fn launch_dir(game_dir: &Path, option: &LaunchOption) -> Option<PathBuf> {
+    let executable = find_in_dir(game_dir, &option.executable)?;
+    let dir = option
+        .working_dir
+        .as_deref()
+        .and_then(|dir| find_in_dir(game_dir, dir))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| executable.parent().map(Path::to_path_buf))?;
+
+    // Adding files inside a macOS app bundle breaks its signature, so stay
+    // next to it.
+    let bundle = dir
+        .ancestors()
+        .take_while(|p| *p != game_dir)
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+        .last();
+    match bundle {
+        Some(app) => app.parent().map(Path::to_path_buf),
+        None => Some(dir),
+    }
+}
+
+/// Finds a Steam-style relative path (either slash, any case) under `root`.
+/// Every part has to match a real directory entry, so `..` can't escape.
+fn find_in_dir(root: &Path, relative: &str) -> Option<PathBuf> {
+    relative
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .try_fold(root.to_path_buf(), |dir, part| {
+            let names: Vec<_> = fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name()).collect();
+            names
+                .iter()
+                .find(|n| n.to_str() == Some(part))
+                .or_else(|| {
+                    names.iter().find(|n| {
+                        n.to_str().is_some_and(|n| n.to_lowercase() == part.to_lowercase())
+                    })
+                })
+                .map(|name| dir.join(name))
+        })
 }
 
 fn resolve_copy_output_path(
@@ -586,12 +672,12 @@ fn transform_depots_to_steamapps(
 /// escaped backslash form Steam's `InstallScripts` section expects. Returns `None` if
 /// no script is found.
 fn find_install_script(content_root: &Path) -> Option<String> {
-    scan_for_install_script(content_root, content_root)
+    scan_for_file(content_root, content_root, "installscript.vdf")
 }
 
-/// Recursively walks `dir` looking for a file named `installscript.vdf`
-/// (case-insensitive), returning its path relative to `root` with forward slashes.
-fn scan_for_install_script(dir: &Path, root: &Path) -> Option<String> {
+/// Recursively walks `dir` looking for a file called `name` (case-insensitive),
+/// returning its path relative to `root` with forward slashes.
+fn scan_for_file(dir: &Path, root: &Path, name: &str) -> Option<String> {
     let entries = fs::read_dir(dir).ok()?;
     let mut subdirs = Vec::new();
     for entry in entries.filter_map(|e| e.ok()) {
@@ -605,7 +691,7 @@ fn scan_for_install_script(dir: &Path, root: &Path) -> Option<String> {
         } else if path
             .file_name()
             .and_then(|n| n.to_str())
-            .map(|n| n.eq_ignore_ascii_case("installscript.vdf"))
+            .map(|n| n.eq_ignore_ascii_case(name))
             .unwrap_or(false)
         {
             return path
@@ -616,7 +702,7 @@ fn scan_for_install_script(dir: &Path, root: &Path) -> Option<String> {
     }
     // Recurse into subdirectories only after checking files at this level
     for sub in subdirs {
-        if let Some(found) = scan_for_install_script(&sub, root) {
+        if let Some(found) = scan_for_file(&sub, root, name) {
             return Some(found);
         }
     }
@@ -858,7 +944,7 @@ mod e2e {
         // 1. Assemble (the real move-based merge + .acf generation).
         let temp = root.join(".tmp_e2e");
         fs::create_dir_all(&temp).unwrap();
-        let collisions = assemble_temp_output(&temp, &staging, &meta).expect("assemble");
+        let (collisions, _) = assemble_temp_output(&temp, &staging, &meta, None).expect("assemble");
         assert!(collisions.is_empty(), "unexpected depot collisions: {collisions:?}");
 
         let common = temp.join("steamapps/common");
@@ -1087,6 +1173,77 @@ mod tests {
         assert!(!root.join("Game.Build.1.Win64.Public.7z.002").exists());
         assert!(!root.join("Game.Build.1.Win64.Public.7z.sha256").exists());
 
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn appid_file_goes_where_steam_starts_the_game() {
+        // (label, files in the game folder, launch options, expected location)
+        type Case<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, Option<&'a str>)], &'a str);
+        let cases: &[Case] = &[
+            ("main folder", &["Game.exe"], &[("Game.exe", None)], "steam_appid.txt"),
+            // Baldur's Gate 3: the launcher isn't in the folder it starts in.
+            (
+                "working dir",
+                &["Launcher/LariLauncher.exe", "bin/bg3.exe"],
+                &[("Launcher\\LariLauncher.exe", Some("bin"))],
+                "bin/steam_appid.txt",
+            ),
+            ("next to exe", &["bin64/Game.exe"], &[("bin64/Game.exe", None)], "bin64/steam_appid.txt"),
+            ("other case", &["Bin/Game.exe"], &[("bin\\game.EXE", None)], "Bin/steam_appid.txt"),
+            (
+                "first exe not downloaded",
+                &["old/Game.exe"],
+                &[("new/Game.exe", None), ("old/Game.exe", None)],
+                "old/steam_appid.txt",
+            ),
+            ("no launch info", &["bin/Game.exe"], &[], "steam_appid.txt"),
+            ("escaping path", &["Game.exe"], &[("../outside.exe", None), ("Game.exe", Some(".."))], "steam_appid.txt"),
+            (
+                "mac bundle",
+                &["Game.app/Contents/MacOS/Game"],
+                &[("Game.app/Contents/MacOS/Game", None)],
+                "steam_appid.txt",
+            ),
+        ];
+        for (label, files, options, expected) in cases {
+            let root = temp_dir("appid_file");
+            let game = root.join("Game");
+            fs::write(root.join("outside.exe"), b"x").unwrap();
+            for file in *files {
+                fs::create_dir_all(game.join(file).parent().unwrap()).unwrap();
+                fs::write(game.join(file), b"x").unwrap();
+            }
+            let options: Vec<LaunchOption> = options
+                .iter()
+                .map(|(exe, dir)| LaunchOption {
+                    executable: exe.to_string(),
+                    working_dir: dir.map(str::to_string),
+                })
+                .collect();
+
+            let note = add_appid_file(&game, "1086940", &options);
+
+            assert_eq!(note, format!("Added {expected} to the game folder."), "{label}");
+            assert_eq!(fs::read(game.join(expected)).unwrap(), b"1086940", "{label}");
+            fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[test]
+    fn appid_file_from_the_game_is_left_alone() {
+        // Project Zomboid ships its own in a subfolder.
+        let root = temp_dir("appid_existing");
+        fs::create_dir_all(root.join("projectzomboid")).unwrap();
+        fs::write(root.join("projectzomboid.sh"), b"x").unwrap();
+        fs::write(root.join("projectzomboid/steam_appid.txt"), b"108600\r\n").unwrap();
+
+        let options = [LaunchOption { executable: "projectzomboid.sh".into(), working_dir: None }];
+        let note = add_appid_file(&root, "108600", &options);
+
+        assert!(note.contains("already comes with projectzomboid/steam_appid.txt"), "{note}");
+        assert!(!root.join("steam_appid.txt").exists());
+        assert_eq!(fs::read(root.join("projectzomboid/steam_appid.txt")).unwrap(), b"108600\r\n");
         fs::remove_dir_all(&root).ok();
     }
 

@@ -95,6 +95,8 @@ export default {
   "settings.language": "Язык:",
   "settings.verifyDownload": "Проверять файлы игры после загрузки",
   "settings.verifyDownloadHint": "Останавливает задание, если файл не совпадает с суммами Steam. На больших играх занимает несколько минут.",
+  "settings.appidFile": "Добавлять steam_appid.txt",
+  "settings.appidFileHint": "Помогает некоторым играм запускаться не через Steam. Добавляет файл, которого нет в оригинальной игре.",
   "settings.skipCompression": "Пропустить сжатие после загрузки",
   "settings.compressionLevel": "Уровень сжатия:",
   "settings.compressionLevel.ultra": "Ультра (меньше всего, медленнее всего)",

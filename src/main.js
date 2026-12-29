@@ -48,6 +48,7 @@ const settingsCloseButton = document.querySelector(".settings-close-button");
 const skipCompressionToggle = document.getElementById("skip-compression-toggle");
 const compressionLevelSelect = document.getElementById("compression-level-select");
 const verifyDownloadToggle = document.getElementById("verify-download-toggle");
+const appidFileToggle = document.getElementById("appid-file-toggle");
 const testArchiveToggle = document.getElementById("test-archive-toggle");
 const checksumFileToggle = document.getElementById("checksum-file-toggle");
 const checksumFileForcedNote = document.getElementById("checksum-file-forced");
@@ -151,6 +152,8 @@ const settingsState = {
   compressionLevel: "ultra",
   // Compare the downloaded files to Steam's checksums before packing.
   verifyDownload: false,
+  // Add steam_appid.txt to games that don't come with one.
+  addAppidFile: false,
   // Verify the archive (7z t) before the uncompressed copy is deleted.
   testArchive: false,
   // Write <archive>.sha256 next to the finished archive.
@@ -1304,6 +1307,9 @@ const loadSettings = () => {
       if (typeof parsed.verifyDownload === "boolean") {
         settingsState.verifyDownload = parsed.verifyDownload;
       }
+      if (typeof parsed.addAppidFile === "boolean") {
+        settingsState.addAppidFile = parsed.addAppidFile;
+      }
       if (typeof parsed.testArchive === "boolean") {
         settingsState.testArchive = parsed.testArchive;
       }
@@ -1400,6 +1406,7 @@ const PERSISTED_SETTINGS_KEYS = [
   "skipCompression",
   "compressionLevel",
   "verifyDownload",
+  "addAppidFile",
   "testArchive",
   "createChecksumFile",
   "compressionPasswordEnabled",
@@ -1654,6 +1661,9 @@ const applySettingsToUI = () => {
   }
   if (verifyDownloadToggle) {
     verifyDownloadToggle.checked = settingsState.verifyDownload;
+  }
+  if (appidFileToggle) {
+    appidFileToggle.checked = settingsState.addAppidFile;
   }
   if (testArchiveToggle) {
     testArchiveToggle.checked = settingsState.testArchive;
@@ -3336,6 +3346,7 @@ const buildJobMetadata = (job) => ({
   splitVolumeSize: resolveSplitVolumeSize(),
   compressionLevel: settingsState.compressionLevel,
   verifyDownload: settingsState.verifyDownload,
+  addAppidFile: settingsState.addAppidFile,
   testArchive: settingsState.testArchive,
   createChecksumFile: settingsState.createChecksumFile,
   // Global uploader handle, fed into the {{username}} token.
@@ -4265,6 +4276,13 @@ if (skipCompressionToggle) {
 if (verifyDownloadToggle) {
   verifyDownloadToggle.addEventListener("change", () => {
     settingsState.verifyDownload = verifyDownloadToggle.checked;
+    saveSettings();
+  });
+}
+
+if (appidFileToggle) {
+  appidFileToggle.addEventListener("change", () => {
+    settingsState.addAppidFile = appidFileToggle.checked;
     saveSettings();
   });
 }
