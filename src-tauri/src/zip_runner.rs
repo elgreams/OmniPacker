@@ -915,6 +915,18 @@ mod tests {
         drop(f);
         assert_ne!(run(archive_test_args(&first, Some("pw"))), 0, "corrupt middle volume fails");
 
+        // An archive smaller than the split size is complete in its .001 file,
+        // so it still opens after being renamed to plain .7z.
+        let small = dir.join("small.7z");
+        let mut args = calculate_7z_compression_args(
+            &src, &small, Some("pw"), None, Some("100m"), CompressionLevel::Fast,
+        );
+        args.retain(|a| !a.starts_with("-mmt") && !a.starts_with("-md="));
+        assert_eq!(run(args), 0, "compression");
+        assert!(!dir.join("small.7z.002").exists(), "expected one volume");
+        std::fs::rename(dir.join("small.7z.001"), &small).unwrap();
+        assert_eq!(run(archive_test_args(&small, Some("pw"))), 0, "renamed lone volume passes");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 

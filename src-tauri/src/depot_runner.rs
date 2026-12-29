@@ -1433,6 +1433,19 @@ fn split_volumes(archive_path: &std::path::Path) -> Vec<PathBuf> {
     volumes.into_iter().map(|(_, path)| path).collect()
 }
 
+/// Renames `archive.7z.001` to `archive.7z` when it is the only volume, i.e.
+/// the archive turned out smaller than the split size. A lone volume is already
+/// a complete archive. Returns whether it was renamed; an existing
+/// `archive.7z` is never overwritten.
+fn rename_lone_volume(archive_path: &std::path::Path) -> std::io::Result<bool> {
+    let first_volume = first_volume_path(archive_path);
+    if split_volumes(archive_path) != [first_volume.clone()] || archive_path.exists() {
+        return Ok(false);
+    }
+    std::fs::rename(first_volume, archive_path)?;
+    Ok(true)
+}
+
 /// Removes any archive output left behind: the single file, every split
 /// volume, and the checksum file, which would otherwise describe an archive
 /// that no longer exists.
@@ -1557,12 +1570,34 @@ fn compress_output(
     }
 
     let elapsed = started.elapsed();
+
+    let mut renamed = false;
+    if split {
+        match rename_lone_volume(&archive_path) {
+            Ok(done) => renamed = done,
+            // The .001 file is still a good archive under its original name.
+            Err(err) => emit_log(
+                app_handle,
+                "system",
+                &format!("Could not rename the only archive part to .7z: {err}"),
+                job_id,
+            ),
+        }
+        if renamed {
+            emit_log(
+                app_handle,
+                "system",
+                "The archive fits in one part, so it was renamed to .7z.",
+                job_id,
+            );
+        }
+    }
     let archive_bytes = archive_output_bytes(&archive_path);
 
     // Optional integrity check, BEFORE the uncompressed folder is deleted, so
     // a bad archive never costs the user their only good copy.
     if test_archive {
-        let target = if split { &first_volume_path } else { &archive_path };
+        let target = if split && !renamed { &first_volume_path } else { &archive_path };
         emit_status(app_handle, "testing", None, job_id);
         emit_log(app_handle, "system", "Testing archive integrity...", job_id);
         match run_7zip_blocking(
@@ -3653,6 +3688,34 @@ mod tests {
             super::split_volumes(&dir.join("g.7z")),
             vec![dir.join("g.7z.001"), dir.join("g.7z.999"), dir.join("g.7z.1000")]
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_a_lone_volume_is_renamed() {
+        let dir = std::env::temp_dir().join(format!(
+            "omnipacker_lone_{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["one.7z.001", "two.7z.001", "two.7z.002", "taken.7z.001"] {
+            std::fs::write(dir.join(name), b"part").unwrap();
+        }
+        std::fs::write(dir.join("taken.7z"), b"other").unwrap();
+        let rename = |name: &str| super::rename_lone_volume(&dir.join(name)).unwrap();
+
+        assert!(rename("one.7z"));
+        assert_eq!(std::fs::read(dir.join("one.7z")).unwrap(), b"part");
+        assert!(!dir.join("one.7z.001").exists());
+
+        assert!(!rename("two.7z"));
+        assert!(dir.join("two.7z.001").exists() && !dir.join("two.7z").exists());
+
+        assert!(!rename("taken.7z"));
+        assert_eq!(std::fs::read(dir.join("taken.7z")).unwrap(), b"other");
+        assert!(dir.join("taken.7z.001").exists());
+
+        assert!(!rename("missing.7z"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
