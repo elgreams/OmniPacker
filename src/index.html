@@ -273,10 +273,11 @@
             </span>
             <label class="settings-checkbox-row">
               <input id="checksum-file-toggle" type="checkbox" />
-              <span data-i18n="settings.checksumFile">Create checksum file</span>
+              <span data-i18n="settings.checksumFile">Create checksum file (.sha256)</span>
             </label>
+            <span id="checksum-file-forced" class="settings-hint settings-hint-notice" hidden></span>
             <span class="settings-hint" data-i18n="settings.checksumFileHint">
-              Saves a .sha256 file next to the archive so others can check their download. Works best with the archive test on, which makes sure the archive is good first. Adds a few minutes on large games.
+              Lets people check that their download isn't damaged. Best used with the archive test above. Adds a few minutes on large games.
             </span>
           </div>
 

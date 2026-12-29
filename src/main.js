@@ -49,6 +49,7 @@ const skipCompressionToggle = document.getElementById("skip-compression-toggle")
 const compressionLevelSelect = document.getElementById("compression-level-select");
 const testArchiveToggle = document.getElementById("test-archive-toggle");
 const checksumFileToggle = document.getElementById("checksum-file-toggle");
+const checksumFileForcedNote = document.getElementById("checksum-file-forced");
 const outputDirToggle = document.getElementById("output-dir-toggle");
 const outputDirInput = document.getElementById("output-dir-input");
 const outputDirBrowse = document.getElementById("output-dir-browse");
@@ -513,6 +514,7 @@ const refreshProfileLibrary = async () => {
     settingsState.selectedProfiles = ["standard"];
   }
   saveSettings();
+  syncChecksumFileToggle();
 };
 
 const setTemplateStatus = (message) => {
@@ -1266,6 +1268,7 @@ const applyTranslations = () => {
     updateBranchSummary();
   }
   refreshQrModalText();
+  syncChecksumFileToggle();
   if (templateModalOverlay?.classList.contains("active")) {
     populateTemplateBlockSelect();
     renderProfileOptions();
@@ -1593,6 +1596,48 @@ const setOutputDirStatus = (message, isError = false) => {
 };
 
 // Apply settings to UI
+// Selected templates that show checksums. Mirrors profiles_use_checksums in
+// template_renderer.rs, which makes the backend hash for those templates.
+const getChecksumProfileNames = () =>
+  resolveSelectedProfilesForGeneration()
+    .filter(({ blocks }) =>
+      blocks.some(
+        ({ type, config }) =>
+          type === "checksum_list" ||
+          (type !== "depot_list" &&
+            /\{\{\s*sha256\s*\}\}/.test(config.template ?? config.text ?? "")),
+      ),
+    )
+    .map(({ name }) => profileDisplayName(name));
+
+// Shows what the next job will really do: a selected template that uses
+// checksums turns the file on by itself, so the checkbox is locked on and says
+// why. The user's own choice in settingsState is left alone.
+const syncChecksumFileToggle = () => {
+  if (!checksumFileToggle) {
+    return;
+  }
+  // Nothing is hashed without an archive.
+  const names = settingsState.skipCompression ? [] : getChecksumProfileNames();
+  const forced = names.length > 0;
+  checksumFileToggle.checked = forced || settingsState.createChecksumFile;
+  checksumFileToggle.disabled = forced;
+  checksumFileToggle
+    .closest(".settings-checkbox-row")
+    ?.classList.toggle("is-locked", forced);
+  if (checksumFileForcedNote) {
+    checksumFileForcedNote.hidden = !forced;
+    checksumFileForcedNote.textContent = forced
+      ? t(
+          names.length === 1
+            ? "settings.checksumFileForced"
+            : "settings.checksumFileForcedMany",
+          { names: names.join(", ") },
+        )
+      : "";
+  }
+};
+
 const applySettingsToUI = () => {
   if (skipCompressionToggle) {
     skipCompressionToggle.checked = settingsState.skipCompression;
@@ -1602,9 +1647,6 @@ const applySettingsToUI = () => {
   }
   if (testArchiveToggle) {
     testArchiveToggle.checked = settingsState.testArchive;
-  }
-  if (checksumFileToggle) {
-    checksumFileToggle.checked = settingsState.createChecksumFile;
   }
   if (outputDirToggle) {
     outputDirToggle.checked = settingsState.outputDirEnabled;
@@ -4140,6 +4182,7 @@ if (skipCompressionToggle) {
   skipCompressionToggle.addEventListener("change", () => {
     settingsState.skipCompression = skipCompressionToggle.checked;
     saveSettings();
+    syncChecksumFileToggle();
   });
 }
 

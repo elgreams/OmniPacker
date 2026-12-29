@@ -819,6 +819,11 @@ body.fixed-layout .advanced-depots-modal {
   margin: 0;
 }
 
+.settings-checkbox-row.is-locked {
+  color: #999;
+  cursor: default;
+}
+
 .settings-password-row {
   display: flex;
   flex-direction: column;
@@ -889,6 +894,10 @@ body.fixed-layout .advanced-depots-modal {
   font-size: 11px;
   color: #999;
   line-height: 1.3;
+}
+
+.settings-hint-notice {
+  color: #f4d03f;
 }
 
 .settings-hint-error {
