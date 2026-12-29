@@ -101,6 +101,16 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    // Tauri's AppImage launcher used to force X11 (XWayland on Wayland
+    // sessions) because AppImages built on an older Ubuntu could crash on
+    // newer Wayland distros. Tauri CLI 2.12 dropped that, but we still build
+    // on an older Ubuntu, so keep X11 as the AppImage default. Set
+    // GDK_BACKEND=wayland to override. See tauri-apps/tauri#8541.
+    #[cfg(target_os = "linux")]
+    if output_dir::is_appimage_env() && std::env::var_os("GDK_BACKEND").is_none() {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+
     let debug_console_flag = debug_console_from_args();
     tauri::Builder::default()
         // Must be the first plugin so a second launch exits before any other
