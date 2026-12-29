@@ -65,6 +65,10 @@ pub struct JobMetadata {
     /// stored login token from disk after the queue completes.
     #[serde(default)]
     pub clear_token: bool,
+    /// Compare the finished files to Steam's checksums before packing. A
+    /// mismatch makes DepotDownloader exit with an error, which fails the job.
+    #[serde(default)]
+    pub verify_download: bool,
     #[serde(default)]
     pub skip_compression: bool,
     #[serde(default)]
@@ -167,23 +171,33 @@ struct DownloadProgress {
     /// Last (whole-job, depot) percents emitted, to avoid spamming identical
     /// events.
     last_emitted: Option<(u8, u8)>,
+    /// Last emitted percent of the check after the download. None until it starts.
+    verify_percent: Option<u8>,
 }
 
 /// Printed by our DepotDownloader fork under `-progress`, a few times a second.
 /// These lines only drive the progress bars and are never shown in the console.
 fn is_progress_line(line: &str) -> bool {
-    line.starts_with("[progress] ")
+    line.starts_with("[progress] ") || line.starts_with("[verify] ")
+}
+
+/// `<done>/<total>` byte counts.
+fn parse_byte_pair(field: &str) -> Option<(u64, u64)> {
+    let (done, total) = field.split_once('/')?;
+    Some((done.parse().ok()?, total.parse().ok()?))
 }
 
 /// `[progress] <depot> <done>/<total> <job done>/<job total>` to the depot and
 /// whole-job byte pairs.
 fn parse_progress_line(line: &str) -> Option<((u64, u64), (u64, u64))> {
-    let pair = |field: &str| -> Option<(u64, u64)> {
-        let (done, total) = field.split_once('/')?;
-        Some((done.parse().ok()?, total.parse().ok()?))
-    };
     let mut fields = line.strip_prefix("[progress] ")?.split_whitespace().skip(1);
-    Some((pair(fields.next()?)?, pair(fields.next()?)?))
+    Some((parse_byte_pair(fields.next()?)?, parse_byte_pair(fields.next()?)?))
+}
+
+/// `[verify] <done>/<total>`, printed under `-verify-download`, to a percent.
+fn parse_verify_line(line: &str) -> Option<u8> {
+    let bytes = parse_byte_pair(line.strip_prefix("[verify] ")?.trim())?;
+    Some(byte_percent(bytes).unwrap_or(100))
 }
 
 /// Rounds down, so 100 always means finished. None when there is nothing to
@@ -202,6 +216,7 @@ impl DownloadProgress {
         self.current_depot_percent = 0;
         self.job_bytes = None;
         self.last_emitted = None;
+        self.verify_percent = None;
     }
 
     /// Whole-job percent by bytes. Until the first byte counts arrive, completed
@@ -1251,7 +1266,8 @@ struct CompressionSummaryPayload {
     archive_bytes: u64,
 }
 
-/// Payload for `dd:hash_progress`: percent of the archive hashed so far.
+/// Payload for `dd:hash_progress` (percent of the archive hashed so far) and
+/// `dd:verify_progress` (percent of the downloaded files checked so far).
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HashProgressPayload {
@@ -1752,6 +1768,10 @@ fn compression_summary(level: CompressionLevel, result: &CompressionResult) -> S
 fn build_depot_args(job: &JobMetadata, config_dir: Option<&str>) -> Result<Vec<String>, String> {
     // Byte counts for the progress bars. See parse_progress_line.
     let mut args = vec!["-progress".to_string()];
+
+    if job.verify_download {
+        args.push("-verify-download".to_string());
+    }
 
     if let Some(dir) = config_dir {
         if !dir.is_empty() {
@@ -2704,6 +2724,28 @@ fn maybe_update_progress(app_handle: &AppHandle, line: &str, job_id: &str) {
     let _ = app_handle.emit("dd:progress", payload);
 }
 
+/// Emits the "verifying" status when the check after the download starts, then
+/// its percent whenever that changes.
+fn update_verify_progress(app_handle: &AppHandle, percent: u8, job_id: &str) {
+    let state = app_handle.state::<DepotRunnerState>();
+    // Held while emitting, like in cancel_depotdownloader, so the status can't
+    // arrive after "cancelled".
+    let Ok(mut guard) = state.inner.lock() else {
+        return;
+    };
+    if guard.job_id.as_deref() != Some(job_id) || guard.progress.verify_percent == Some(percent) {
+        return;
+    }
+    if guard.progress.verify_percent.is_none() {
+        emit_status(app_handle, "verifying", None, job_id);
+    }
+    guard.progress.verify_percent = Some(percent);
+    let _ = app_handle.emit(
+        "dd:verify_progress",
+        HashProgressPayload { job_id: job_id.to_string(), percent },
+    );
+}
+
 fn clear_runner_state(state_handle: &Arc<Mutex<RunningJobState>>, job_id: &str) {
     if let Ok(mut guard) = state_handle.lock() {
         if guard.job_id.as_deref() == Some(job_id) {
@@ -2962,7 +3004,10 @@ fn spawn_log_reader(
                 let line = decode_stream_bytes(&line_bytes);
                 debug_log!(log, "[DECODED] {line}");
                 if is_progress_line(&line) {
-                    maybe_update_progress(&app_handle, &line, &job_id);
+                    match parse_verify_line(&line) {
+                        Some(percent) => update_verify_progress(&app_handle, percent, &job_id),
+                        None => maybe_update_progress(&app_handle, &line, &job_id),
+                    }
                     continue;
                 }
                 emit_log(&app_handle, &stream_name, &line, &job_id);
@@ -3360,7 +3405,7 @@ fn is_executable(path: &PathBuf) -> bool {
 mod tests {
     use super::{
         depot_sort_key, is_stale_build, map_os_selection, select_primary_depot, DepotInfo,
-        is_progress_line, parse_progress_line, DepotRunnerState, DownloadProgress,
+        is_progress_line, parse_progress_line, parse_verify_line, DepotRunnerState, DownloadProgress,
     };
 
     #[test]
@@ -3805,9 +3850,11 @@ mod tests {
             guard.depot_dlcappids.insert("1".into(), "42".into());
             guard.last_depot_mentioned = Some("1".into());
             guard.progress.apply_line("Downloading depot 1 manifest 111");
+            guard.progress.verify_percent = Some(100);
 
             guard.reset_parse_state();
 
+            assert!(guard.progress.verify_percent.is_none());
             assert!(guard.build_datetime_utc.is_none());
             assert!(guard.depot_timestamps.is_empty());
             assert!(guard.manifest_to_depot.is_empty());
@@ -3931,6 +3978,30 @@ mod tests {
     }
 
     #[test]
+    fn verify_lines_give_a_percent() {
+        assert!(is_progress_line("[verify] 0/10"));
+        assert_eq!(parse_verify_line("[verify] 0/10"), Some(0));
+        assert_eq!(parse_verify_line("[verify] 999/1000"), Some(99));
+        assert_eq!(parse_verify_line("[verify] 10/10"), Some(100));
+        // Only empty files: nothing to hash, so it's done right away.
+        assert_eq!(parse_verify_line("[verify] 0/0"), Some(100));
+        for line in ["[verify] garbage", "[progress] 1 3/10 4/20", "Verifying 5 files"] {
+            assert_eq!(parse_verify_line(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn verify_download_is_only_passed_when_enabled() {
+        let has_flag = |job: &JobMetadata| {
+            build_depot_args(job, None).unwrap().contains(&"-verify-download".to_string())
+        };
+        let mut job = base_job();
+        assert!(!has_flag(&job));
+        job.verify_download = true;
+        assert!(has_flag(&job));
+    }
+
+    #[test]
     fn os_selection_maps_each_arch() {
         assert_eq!(map_os_selection("Windows x64"), ("windows", "64"));
         assert_eq!(map_os_selection("Windows x86"), ("windows", "32"));
@@ -3974,6 +4045,7 @@ mod tests {
             compression_level: Default::default(),
             test_archive: false,
             create_checksum_file: false,
+            verify_download: false,
             uploader_name: String::new(),
             upload_date: String::new(),
             template_profiles: Vec::new(),

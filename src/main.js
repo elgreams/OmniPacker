@@ -47,6 +47,7 @@ const settingsModalOverlay = document.querySelector(".settings-modal-overlay");
 const settingsCloseButton = document.querySelector(".settings-close-button");
 const skipCompressionToggle = document.getElementById("skip-compression-toggle");
 const compressionLevelSelect = document.getElementById("compression-level-select");
+const verifyDownloadToggle = document.getElementById("verify-download-toggle");
 const testArchiveToggle = document.getElementById("test-archive-toggle");
 const checksumFileToggle = document.getElementById("checksum-file-toggle");
 const checksumFileForcedNote = document.getElementById("checksum-file-forced");
@@ -148,6 +149,8 @@ const settingsState = {
   skipCompression: false,
   // 7-Zip level; Ultra matches every release before the setting existed.
   compressionLevel: "ultra",
+  // Compare the downloaded files to Steam's checksums before packing.
+  verifyDownload: false,
   // Verify the archive (7z t) before the uncompressed copy is deleted.
   testArchive: false,
   // Write <archive>.sha256 next to the finished archive.
@@ -1298,6 +1301,9 @@ const loadSettings = () => {
       if (COMPRESSION_LEVELS.includes(parsed.compressionLevel)) {
         settingsState.compressionLevel = parsed.compressionLevel;
       }
+      if (typeof parsed.verifyDownload === "boolean") {
+        settingsState.verifyDownload = parsed.verifyDownload;
+      }
       if (typeof parsed.testArchive === "boolean") {
         settingsState.testArchive = parsed.testArchive;
       }
@@ -1393,6 +1399,7 @@ const loadSettings = () => {
 const PERSISTED_SETTINGS_KEYS = [
   "skipCompression",
   "compressionLevel",
+  "verifyDownload",
   "testArchive",
   "createChecksumFile",
   "compressionPasswordEnabled",
@@ -1645,6 +1652,9 @@ const applySettingsToUI = () => {
   if (compressionLevelSelect) {
     compressionLevelSelect.value = settingsState.compressionLevel;
   }
+  if (verifyDownloadToggle) {
+    verifyDownloadToggle.checked = settingsState.verifyDownload;
+  }
   if (testArchiveToggle) {
     testArchiveToggle.checked = settingsState.testArchive;
   }
@@ -1834,6 +1844,7 @@ const createJob = ({
     logs: [],
     compressionProgress: null,
     hashProgress: null,
+    verifyProgress: null,
     // Whole-job download progress from dd:progress. null until the first event.
     downloadProgress: null, // { jobPercent, completedDepots, totalDepots, depotPercent }
     // Snapshot of whether this job will compress, taken at start time so the
@@ -2234,6 +2245,7 @@ const resetJobForRetry = (job) => {
   job.stagingDir = null;
   job.compressionProgress = null;
   job.hashProgress = null;
+  job.verifyProgress = null;
   job.downloadProgress = null;
   job.qrText = null;
   job.qrCaptureActive = false;
@@ -2494,6 +2506,8 @@ const mapStatusToJobState = (payload) => {
       return "running";
     case "finalizing":
       return "running";
+    case "verifying":
+      return "verifying";
     case "compressing":
       return "compressing";
     case "testing":
@@ -2600,6 +2614,8 @@ const getProgressBars = (job) => {
         ? [totalBar, { name: t("queue.status.downloading"), percent: dp.jobPercent }]
         : [totalBar];
     }
+    case "verifying":
+      return [totalBar, { name: stepName, percent: job.verifyProgress ?? 0 }];
     case "compressing":
     case "testing":
       return [totalBar, { name: stepName, percent: job.compressionProgress ?? 0 }];
@@ -2629,9 +2645,9 @@ const updateProgressBars = (job) => {
 
 // Whole-job progress (0-100) spanning both phases. When the job compresses,
 // download fills the first half and compression the second half; otherwise the
-// download percent is the entire bar. Testing and hashing come after the archive
-// is done, so the bar waits at 99 for them. Returns null when nothing is known
-// yet.
+// download percent is the entire bar. It never shows 100 before the job is done,
+// so it waits at 99 for the steps that come last. Returns null when nothing is
+// known yet.
 const getJobTotalProgress = (job) => {
   const downloadPercent = Number.isFinite(job.downloadProgress?.jobPercent)
     ? job.downloadProgress.jobPercent
@@ -2641,7 +2657,7 @@ const getJobTotalProgress = (job) => {
     : null;
 
   if (!job.willCompress) {
-    return downloadPercent;
+    return downloadPercent === null ? null : Math.min(99, downloadPercent);
   }
 
   if (job.status === "compressing") {
@@ -3128,7 +3144,10 @@ if (tauriEvent?.listen) {
         void startJob();
         return;
       }
-      job.status = nextStatus;
+      // Finalizing counts as running, which would read "Downloading" again.
+      if (!(job.status === "verifying" && nextStatus === "running")) {
+        job.status = nextStatus;
+      }
       if (nextStatus === "compressing") {
         if (!Number.isFinite(job.compressionProgress)) {
           job.compressionProgress = 0;
@@ -3138,6 +3157,9 @@ if (tauriEvent?.listen) {
         job.compressionProgress = nextStatus === "testing" ? 0 : null;
       }
       job.hashProgress = nextStatus === "hashing" ? 0 : null;
+      if (nextStatus === "verifying") {
+        job.verifyProgress = 0;
+      }
       // A user cancel halts the entire queue rather than advancing to the next
       // job. The backend emits "cancelled" for both download- and
       // compression-phase cancels; everything else advances as before.
@@ -3233,6 +3255,20 @@ if (tauriEvent?.listen) {
     }
   });
 
+  tauriEvent.listen("dd:verify_progress", (event) => {
+    const payload = event.payload ?? {};
+    const job = resolveEventJob(payload);
+    if (!job) {
+      warnOrphanEvent("dd:verify_progress", payload);
+      return;
+    }
+    const percent = Number(payload.percent);
+    if (job.status === "verifying" && Number.isFinite(percent)) {
+      job.verifyProgress = percent;
+      updateProgressBars(job);
+    }
+  });
+
   // Listen for 7-Zip logs during compression
   tauriEvent.listen("7z:log", (event) => {
     const job = getRunningJob();
@@ -3299,6 +3335,7 @@ const buildJobMetadata = (job) => ({
   customCompressionArgs: settingsState.customCompressionArgs,
   splitVolumeSize: resolveSplitVolumeSize(),
   compressionLevel: settingsState.compressionLevel,
+  verifyDownload: settingsState.verifyDownload,
   testArchive: settingsState.testArchive,
   createChecksumFile: settingsState.createChecksumFile,
   // Global uploader handle, fed into the {{username}} token.
@@ -4222,6 +4259,13 @@ if (skipCompressionToggle) {
     settingsState.skipCompression = skipCompressionToggle.checked;
     saveSettings();
     syncChecksumFileToggle();
+  });
+}
+
+if (verifyDownloadToggle) {
+  verifyDownloadToggle.addEventListener("change", () => {
+    settingsState.verifyDownload = verifyDownloadToggle.checked;
+    saveSettings();
   });
 }
 

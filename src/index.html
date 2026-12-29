@@ -246,6 +246,16 @@
 
           <div class="settings-group">
             <label class="settings-checkbox-row">
+              <input id="verify-download-toggle" type="checkbox" />
+              <span data-i18n="settings.verifyDownload">Verify game files after download</span>
+            </label>
+            <span class="settings-hint" data-i18n="settings.verifyDownloadHint">
+              Stops the job if any file doesn't match Steam's checksums. Adds a few minutes on large games.
+            </span>
+          </div>
+
+          <div class="settings-group">
+            <label class="settings-checkbox-row">
               <input id="skip-compression-toggle" type="checkbox" />
               <span data-i18n="settings.skipCompression">Skip compression after download</span>
             </label>

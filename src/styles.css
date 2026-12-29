@@ -291,6 +291,7 @@ button {
   color: #f4d03f;
 }
 
+.queue-item-status.status-verifying,
 .queue-item-status.status-compressing,
 .queue-item-status.status-testing,
 .queue-item-status.status-hashing {
@@ -772,7 +773,7 @@ body.fixed-layout .advanced-depots-modal {
 
 /* Settings Modal */
 .settings-modal {
-  width: 660px;
+  width: 800px;
   height: auto;
   min-height: 200px;
 }
