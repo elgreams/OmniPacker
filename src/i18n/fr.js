@@ -176,7 +176,7 @@ export default {
   "template.field.useCode": "Encadrer dans [code=text]",
   "template.help.chipHint": "Insérer :",
   "template.help.crewOnly": "(défini via le paramètre Nom de l'uploader)",
-  "template.help.checksumList": "Active le calcul des hashs pour les tâches qui utilisent ce modèle. Omis en l'absence de sommes de contrôle, par exemple sans compression.",
+  "template.help.checksumList": "Les tâches qui utilisent ce modèle créent aussi le fichier .sha256, même si le paramètre est désactivé. Le bloc est omis en l'absence de sommes de contrôle, par exemple sans compression.",
   "template.help.field.game_name": "Le nom du jeu (p. ex. Balatro).",
   "template.help.field.os": "Le système d'exploitation téléchargé (p. ex. Windows x64).",
   "template.help.field.branch": "La branche Steam (p. ex. public).",

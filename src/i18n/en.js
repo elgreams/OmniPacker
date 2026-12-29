@@ -176,7 +176,7 @@ export default {
   "template.field.useCode": "Wrap in [code=text]",
   "template.help.chipHint": "Insert:",
   "template.help.crewOnly": "(set from the Uploader name setting)",
-  "template.help.checksumList": "Turns on hashing for jobs that use this template. Left out when there are no checksums, for example when compression is skipped.",
+  "template.help.checksumList": "Jobs that use this template also create the .sha256 file, even if the setting is off. The block is left out when there are no checksums, for example when compression is skipped.",
   "template.help.field.game_name": "The game's name (e.g. Balatro).",
   "template.help.field.os": "The operating system you downloaded for (e.g. Windows x64).",
   "template.help.field.branch": "The Steam branch (e.g. public).",

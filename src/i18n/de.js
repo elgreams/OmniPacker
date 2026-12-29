@@ -176,7 +176,7 @@ export default {
   "template.field.useCode": "In [code=text] einschließen",
   "template.help.chipHint": "Einfügen:",
   "template.help.crewOnly": "(über die Einstellung Uploader-Name gesetzt)",
-  "template.help.checksumList": "Aktiviert die Hash-Berechnung für Aufträge mit dieser Vorlage. Entfällt, wenn es keine Prüfsummen gibt, zum Beispiel ohne Komprimierung.",
+  "template.help.checksumList": "Aufträge mit dieser Vorlage erstellen auch die .sha256-Datei, selbst wenn die Einstellung aus ist. Der Block entfällt, wenn es keine Prüfsummen gibt, zum Beispiel ohne Komprimierung.",
   "template.help.field.game_name": "Der Name des Spiels (z. B. Balatro).",
   "template.help.field.os": "Das heruntergeladene Betriebssystem (z. B. Windows x64).",
   "template.help.field.branch": "Der Steam-Branch (z. B. public).",

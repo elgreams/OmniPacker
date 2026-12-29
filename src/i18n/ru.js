@@ -176,7 +176,7 @@ export default {
   "template.field.useCode": "Обернуть в [code=text]",
   "template.help.chipHint": "Вставить:",
   "template.help.crewOnly": "(задаётся в настройке «Имя загрузившего»)",
-  "template.help.checksumList": "Включает хеширование для задач с этим шаблоном. Пропускается, если контрольных сумм нет, например без сжатия.",
+  "template.help.checksumList": "Задачи с этим шаблоном также создают файл .sha256, даже если настройка выключена. Блок пропускается, если контрольных сумм нет, например без сжатия.",
   "template.help.field.game_name": "Название игры (например, Balatro).",
   "template.help.field.os": "Операционная система, для которой вы скачали (например, Windows x64).",
   "template.help.field.branch": "Ветка Steam (например, public).",

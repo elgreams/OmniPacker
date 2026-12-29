@@ -84,7 +84,8 @@ pub struct JobMetadata {
     /// Verify the archive with `7z t` before deleting the uncompressed copy.
     #[serde(default)]
     pub test_archive: bool,
-    /// Write `<archive>.sha256` next to the finished archive.
+    /// Write `<archive>.sha256` next to the finished archive. Templates that
+    /// show checksums turn this on for the job by themselves.
     #[serde(default)]
     pub create_checksum_file: bool,
     /// Global uploader handle (from the "Uploader name" setting). Injected into
@@ -1578,14 +1579,13 @@ fn compress_output(
     Ok(CompressionResult { archive_path, source_bytes, archive_bytes, elapsed })
 }
 
-/// Hashes the finished archive (every volume when split) and, when `write_file`
-/// is set, saves the result as `<archive>.sha256`. Failing to save that file is
-/// only logged: the hashes are still good for templates.
+/// Hashes the finished archive (every volume when split) and saves the result
+/// as `<archive>.sha256`. Failing to save that file is only logged: the hashes
+/// are still good for templates.
 fn create_checksums(
     app_handle: &AppHandle,
     archive_path: &std::path::Path,
     job_id: &str,
-    write_file: bool,
 ) -> Result<Vec<TemplateChecksum>, HashError> {
     emit_status(app_handle, "hashing", None, job_id);
     emit_log(app_handle, "system", "Creating SHA-256 checksums...", job_id);
@@ -1607,13 +1607,9 @@ fn create_checksums(
         },
     )?;
 
-    let message = if write_file {
-        match write_checksum_file(archive_path, &checksums) {
-            Ok(path) => format!("Checksum file created: {}", path.display()),
-            Err(err) => format!("Failed to write checksum file: {err}"),
-        }
-    } else {
-        "Checksums created for the template.".to_string()
+    let message = match write_checksum_file(archive_path, &checksums) {
+        Ok(path) => format!("Checksum file created: {}", path.display()),
+        Err(err) => format!("Failed to write checksum file: {err}"),
     };
     emit_log(app_handle, "system", &message, job_id);
 
@@ -2337,7 +2333,6 @@ fn run_depotdownloader_worker(
                                 &app_handle_clone,
                                 &final_output_path,
                                 &job_id_for_monitor,
-                                job_for_monitor.create_checksum_file,
                             ) {
                                 Ok(checksums) => {
                                     let metadata_state =

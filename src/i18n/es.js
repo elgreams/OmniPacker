@@ -176,7 +176,7 @@ export default {
   "template.field.useCode": "Envolver en [code=text]",
   "template.help.chipHint": "Insertar:",
   "template.help.crewOnly": "(se define en el ajuste Nombre del autor)",
-  "template.help.checksumList": "Activa el cálculo de hashes en los trabajos que usan esta plantilla. Se omite cuando no hay checksums, por ejemplo al saltar la compresión.",
+  "template.help.checksumList": "Los trabajos que usan esta plantilla también crean el archivo .sha256, aunque el ajuste esté desactivado. El bloque se omite cuando no hay checksums, por ejemplo al saltar la compresión.",
   "template.help.field.game_name": "El nombre del juego (p. ej. Balatro).",
   "template.help.field.os": "El sistema operativo que descargaste (p. ej. Windows x64).",
   "template.help.field.branch": "La rama de Steam (p. ej. public).",
