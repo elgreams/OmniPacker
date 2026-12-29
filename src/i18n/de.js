@@ -24,6 +24,7 @@ export default {
   "queue.status.running": "läuft",
   "queue.status.downloading": "Wird heruntergeladen",
   "queue.status.compressing": "komprimieren",
+  "queue.status.testing": "Archiv wird geprüft",
   "queue.status.hashing": "Hash wird berechnet",
   "queue.status.done": "fertig",
   "queue.status.failed": "fehlgeschlagen",

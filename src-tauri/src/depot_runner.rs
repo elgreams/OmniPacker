@@ -1563,6 +1563,7 @@ fn compress_output(
     // a bad archive never costs the user their only good copy.
     if test_archive {
         let target = if split { &first_volume_path } else { &archive_path };
+        emit_status(app_handle, "testing", None, job_id);
         emit_log(app_handle, "system", "Testing archive integrity...", job_id);
         match run_7zip_blocking(
             app_handle,

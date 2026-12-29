@@ -253,6 +253,10 @@ button {
   opacity: 0.85;
 }
 
+.queue-item-progress-name::first-letter {
+  text-transform: uppercase;
+}
+
 .queue-item-progress-percent {
   min-width: 32px;
   text-align: right;
@@ -288,6 +292,7 @@ button {
 }
 
 .queue-item-status.status-compressing,
+.queue-item-status.status-testing,
 .queue-item-status.status-hashing {
   color: #f0ad4e;
 }

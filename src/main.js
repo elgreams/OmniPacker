@@ -2496,6 +2496,8 @@ const mapStatusToJobState = (payload) => {
       return "running";
     case "compressing":
       return "compressing";
+    case "testing":
+      return "testing";
     case "hashing":
       return "hashing";
     case "completed":
@@ -2538,8 +2540,8 @@ const setCompressionProgress = (job, percent) => {
   }
   if (job.compressionProgress !== percent) {
     job.compressionProgress = percent;
-    if (job.status === "compressing") {
-      renderQueue();
+    if (job.status === "compressing" || job.status === "testing") {
+      updateProgressBars(job);
     }
   }
 };
@@ -2570,34 +2572,66 @@ const setDownloadProgress = (job, payload) => {
     prev.jobPercent !== next.jobPercent ||
     prev.depotPercent !== next.depotPercent
   ) {
-    updateDownloadBars(job);
+    updateProgressBars(job);
   }
 };
 
-const formatDownloadStatus = (job) =>
-  `${t("queue.status.downloading")} ${job.downloadProgress.jobPercent}%`;
+// The bars shown for a job: the whole job, then its current step. Empty when
+// there is nothing to show.
+const getProgressBars = (job) => {
+  const total = getJobTotalProgress(job);
+  if (total === null) {
+    return [];
+  }
+  const totalBar = { name: t("queue.progressTotal"), percent: total };
+  const stepName = formatStatus(job.status);
+  switch (job.status) {
+    case "running": {
+      const dp = job.downloadProgress;
+      if (dp.totalDepots > 1) {
+        const name = t("queue.progressDepot", {
+          current: Math.min(dp.completedDepots + 1, dp.totalDepots),
+          total: dp.totalDepots,
+        });
+        return [totalBar, { name, percent: dp.depotPercent }];
+      }
+      // One depot and no compression: the step is the whole job.
+      return job.willCompress
+        ? [totalBar, { name: t("queue.status.downloading"), percent: dp.jobPercent }]
+        : [totalBar];
+    }
+    case "compressing":
+    case "testing":
+      return [totalBar, { name: stepName, percent: job.compressionProgress ?? 0 }];
+    case "hashing":
+      return [totalBar, { name: stepName, percent: job.hashProgress ?? 0 }];
+    default:
+      return [];
+  }
+};
 
-// Updates the running job's row in place. Percents change several times a
-// second, and rebuilding the queue that often would swallow clicks on it.
-const updateDownloadBars = (job) => {
+// Updates the job's bars in place. Percents change several times a second, and
+// rebuilding the queue that often would swallow clicks on it.
+const updateProgressBars = (job) => {
   const row = queueList?.querySelector(`[data-job-id="${job.id}"]`);
-  if (!row) {
+  const fills = row?.querySelectorAll(".queue-item-progress-fill") ?? [];
+  const labels = row?.querySelectorAll(".queue-item-progress-percent") ?? [];
+  const bars = getProgressBars(job);
+  if (fills.length !== bars.length) {
+    renderQueue();
     return;
   }
-  row.querySelector(".queue-item-status").textContent = formatDownloadStatus(job);
-  // Same order as renderQueue adds them: whole job, then current depot.
-  const percents = [getJobTotalProgress(job), job.downloadProgress.depotPercent];
-  const fills = row.querySelectorAll(".queue-item-progress-fill");
-  row.querySelectorAll(".queue-item-progress-percent").forEach((label, i) => {
-    label.textContent = `${percents[i]}%`;
-    fills[i].style.width = `${percents[i]}%`;
+  bars.forEach(({ percent }, i) => {
+    labels[i].textContent = `${percent}%`;
+    fills[i].style.width = `${percent}%`;
   });
 };
 
 // Whole-job progress (0-100) spanning both phases. When the job compresses,
 // download fills the first half and compression the second half; otherwise the
-// download percent is the entire bar. Hashing comes after the archive is done,
-// so the bar stays full. Returns null when nothing is known yet.
+// download percent is the entire bar. Testing and hashing come after the archive
+// is done, so the bar waits at 99 for them. Returns null when nothing is known
+// yet.
 const getJobTotalProgress = (job) => {
   const downloadPercent = Number.isFinite(job.downloadProgress?.jobPercent)
     ? job.downloadProgress.jobPercent
@@ -2611,10 +2645,10 @@ const getJobTotalProgress = (job) => {
   }
 
   if (job.status === "compressing") {
-    return Math.round(50 + (compressionPercent ?? 0) / 2);
+    return Math.min(99, Math.round(50 + (compressionPercent ?? 0) / 2));
   }
-  if (job.status === "hashing") {
-    return 100;
+  if (job.status === "testing" || job.status === "hashing") {
+    return 99;
   }
   if (downloadPercent === null) {
     return null;
@@ -3094,14 +3128,14 @@ if (tauriEvent?.listen) {
         void startJob();
         return;
       }
-      const previousStatus = job.status;
       job.status = nextStatus;
       if (nextStatus === "compressing") {
         if (!Number.isFinite(job.compressionProgress)) {
           job.compressionProgress = 0;
         }
-      } else if (previousStatus === "compressing") {
-        job.compressionProgress = null;
+      } else {
+        // The archive test reports through the same events, from 0 again.
+        job.compressionProgress = nextStatus === "testing" ? 0 : null;
       }
       job.hashProgress = nextStatus === "hashing" ? 0 : null;
       // A user cancel halts the entire queue rather than advancing to the next
@@ -3195,7 +3229,7 @@ if (tauriEvent?.listen) {
     const percent = Number(payload.percent);
     if (job.status === "hashing" && Number.isFinite(percent)) {
       job.hashProgress = percent;
-      renderQueue();
+      updateProgressBars(job);
     }
   });
 
@@ -3414,11 +3448,10 @@ const cancelJob = async () => {
     pushJobLog(job, t("job.canceling"));
     renderAll();
 
-    // Hashing shares the archive phase's cancel flag.
-    const command =
-      job.status === "compressing" || job.status === "hashing"
-        ? "cancel_7zip"
-        : "cancel_depotdownloader";
+    // Testing and hashing share the archive phase's cancel flag.
+    const command = ["compressing", "testing", "hashing"].includes(job.status)
+      ? "cancel_7zip"
+      : "cancel_depotdownloader";
     await tauriInvoke(command);
 
     pushJobLog(job, t("job.cancelled"));
@@ -3723,21 +3756,11 @@ const renderQueue = () => {
 
     const status = document.createElement("div");
     status.className = `queue-item-status status-${job.status}`;
-    let statusText = formatStatus(job.status);
-    if (job.status === "compressing") {
-      // Show the compression step's own progress, not the whole-job total.
-      const progress = Number.isFinite(job.compressionProgress)
-        ? job.compressionProgress
-        : 0;
-      statusText = `${statusText} ${progress}%`;
-    } else if (job.status === "hashing") {
-      statusText = `${statusText} ${job.hashProgress ?? 0}%`;
-    } else if (job.status === "running" && job.downloadProgress) {
-      // The running phase is really the download phase once dd:progress arrives.
-      // Show the download step's own progress, not the whole-job total.
-      statusText = formatDownloadStatus(job);
-    }
-    status.textContent = statusText;
+    // The running phase is really the download phase once dd:progress arrives.
+    status.textContent =
+      job.status === "running" && job.downloadProgress
+        ? t("queue.status.downloading")
+        : formatStatus(job.status);
 
     const controls = document.createElement("div");
     controls.className = "queue-item-controls";
@@ -3829,19 +3852,14 @@ const renderQueue = () => {
     row.appendChild(header);
     row.appendChild(top);
 
-    const totalProgressForBar = getJobTotalProgress(job);
-    const showBar =
-      totalProgressForBar !== null &&
-      (job.status === "compressing" ||
-        job.status === "hashing" ||
-        (job.status === "running" && job.downloadProgress));
-    if (showBar) {
+    const progressBars = getProgressBars(job);
+    if (progressBars.length > 0) {
       const progressRows = document.createElement("div");
       progressRows.className = "queue-item-progress-rows";
 
-      const addProgressRow = (name, percent) => {
+      for (const { name, percent } of progressBars) {
         const caption = document.createElement("div");
-        caption.className = "queue-item-progress-label";
+        caption.className = "queue-item-progress-label queue-item-progress-name";
         caption.textContent = name;
 
         const label = document.createElement("div");
@@ -3856,19 +3874,6 @@ const renderQueue = () => {
         bar.appendChild(fill);
 
         progressRows.append(caption, label, bar);
-      };
-
-      addProgressRow(t("queue.progressTotal"), totalProgressForBar);
-      const dp = job.downloadProgress;
-      // With a single depot this would only repeat the download percent.
-      if (job.status === "running" && dp.totalDepots > 1) {
-        addProgressRow(
-          t("queue.progressDepot", {
-            current: Math.min(dp.completedDepots + 1, dp.totalDepots),
-            total: dp.totalDepots,
-          }),
-          dp.depotPercent,
-        );
       }
       row.appendChild(progressRows);
     }

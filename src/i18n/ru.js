@@ -24,6 +24,7 @@ export default {
   "queue.status.running": "выполняется",
   "queue.status.downloading": "Загрузка",
   "queue.status.compressing": "сжатие",
+  "queue.status.testing": "проверка архива",
   "queue.status.hashing": "хеширование",
   "queue.status.done": "готово",
   "queue.status.failed": "ошибка",
