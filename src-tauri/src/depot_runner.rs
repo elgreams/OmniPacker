@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+use crate::checksum::{checksum_file_path, hash_files, write_checksum_file, HashError};
 use crate::debug_console::{debug_eprintln, DebugConsoleState};
 use crate::debug_log::{debug_log, DebugLog};
 use crate::job_finalization::{finalize_job, resolve_archive_path};
@@ -22,8 +23,8 @@ use crate::job_staging::{cleanup_staging_dir, create_staging_dir, generate_job_i
 use crate::manifest_preflight::{build_preflight_args, parse_preflight_output};
 use crate::steam_api::fetch_app_info;
 use crate::steamdb_api::fetch_build_date;
-use crate::template_metadata::{TemplateMetadata, TemplateMetadataState};
-use crate::template_renderer::{write_template_files, TemplateProfile};
+use crate::template_metadata::{TemplateChecksum, TemplateMetadata, TemplateMetadataState};
+use crate::template_renderer::{profiles_use_checksums, write_template_files, TemplateProfile};
 use crate::zip_runner::{
     calculate_7z_compression_args, filter_custom_args, CompressionLevel, run_7zip_blocking, SevenZipOutcome,
     SevenZipRunnerState,
@@ -83,6 +84,9 @@ pub struct JobMetadata {
     /// Verify the archive with `7z t` before deleting the uncompressed copy.
     #[serde(default)]
     pub test_archive: bool,
+    /// Write `<archive>.sha256` next to the finished archive.
+    #[serde(default)]
+    pub create_checksum_file: bool,
     /// Global uploader handle (from the "Uploader name" setting). Injected into
     /// the `{{username}}` token for any profile that uses it. Empty when unset.
     #[serde(default)]
@@ -1204,6 +1208,14 @@ struct CompressionSummaryPayload {
     archive_bytes: u64,
 }
 
+/// Payload for `dd:hash_progress`: percent of the archive hashed so far.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HashProgressPayload {
+    job_id: String,
+    percent: u8,
+}
+
 /// Payload for `dd:build_mismatch`: the build Steam actually served is older
 /// than the branch's current build per a second, independent source.
 #[derive(Clone, Serialize)]
@@ -1349,32 +1361,43 @@ pub(crate) fn first_volume_path(archive_path: &std::path::Path) -> std::path::Pa
     std::path::PathBuf::from(name)
 }
 
-/// Removes any archive output left behind, covering both the single-file case
-/// (`archive.7z`) and the split case (`archive.7z.001`, `.002`, …). 7-Zip does
-/// not pad volume numbers beyond three digits until they overflow, so we scan
-/// the directory for siblings sharing the archive file name as a prefix.
-pub(crate) fn remove_archive_outputs(archive_path: &std::path::Path) {
-    let _ = std::fs::remove_file(archive_path);
-
+/// Split volumes of an archive (`archive.7z.001`, `.002`, …) in volume order.
+/// 7-Zip pads numbers to three digits, so they are sorted by value: as text,
+/// `.1000` would land before `.999`. Only the exact `<file_name>.NNN` shape
+/// matches, never unrelated files that merely start with the same prefix.
+fn split_volumes(archive_path: &std::path::Path) -> Vec<PathBuf> {
     let (Some(parent), Some(file_name)) =
         (archive_path.parent(), archive_path.file_name().and_then(|n| n.to_str()))
     else {
-        return;
+        return Vec::new();
     };
-
-    // Split volumes are named "<file_name>.NNN"; match that exact shape so we
-    // never delete unrelated files that merely start with the same prefix.
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
     let volume_prefix = format!("{}.", file_name);
-    if let Ok(entries) = std::fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if let Some(suffix) = name.strip_prefix(&volume_prefix) {
-                    if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
-                        let _ = std::fs::remove_file(entry.path());
-                    }
-                }
+    let mut volumes: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let suffix = name.to_str()?.strip_prefix(&volume_prefix)?;
+            if !suffix.chars().all(|c| c.is_ascii_digit()) {
+                return None;
             }
-        }
+            Some((suffix.parse().ok()?, entry.path()))
+        })
+        .collect();
+    volumes.sort();
+    volumes.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Removes any archive output left behind: the single file, every split
+/// volume, and the checksum file, which would otherwise describe an archive
+/// that no longer exists.
+pub(crate) fn remove_archive_outputs(archive_path: &std::path::Path) {
+    let _ = std::fs::remove_file(archive_path);
+    let _ = std::fs::remove_file(checksum_file_path(archive_path));
+    for volume in split_volumes(archive_path) {
+        let _ = std::fs::remove_file(volume);
     }
 }
 
@@ -1425,6 +1448,9 @@ fn compress_output(
             existing.display()
         )));
     }
+    // A leftover checksum file (its archive was moved or deleted by hand)
+    // would make the new archive look corrupt.
+    let _ = std::fs::remove_file(checksum_file_path(&archive_path));
 
     let args = calculate_7z_compression_args(
         output_path,
@@ -1552,30 +1578,56 @@ fn compress_output(
     Ok(CompressionResult { archive_path, source_bytes, archive_bytes, elapsed })
 }
 
-/// Total size of an archive's output: the single file, or every
-/// `<name>.NNN` split volume (same matching as `remove_archive_outputs`).
+/// Hashes the finished archive (every volume when split) and, when `write_file`
+/// is set, saves the result as `<archive>.sha256`. Failing to save that file is
+/// only logged: the hashes are still good for templates.
+fn create_checksums(
+    app_handle: &AppHandle,
+    archive_path: &std::path::Path,
+    job_id: &str,
+    write_file: bool,
+) -> Result<Vec<TemplateChecksum>, HashError> {
+    emit_status(app_handle, "hashing", None, job_id);
+    emit_log(app_handle, "system", "Creating SHA-256 checksums...", job_id);
+
+    let mut files = split_volumes(archive_path);
+    if archive_path.is_file() {
+        files.insert(0, archive_path.to_path_buf());
+    }
+
+    let zip_state = app_handle.state::<SevenZipRunnerState>();
+    let checksums = hash_files(
+        &files,
+        || zip_state.is_cancelled(),
+        |percent| {
+            let _ = app_handle.emit(
+                "dd:hash_progress",
+                HashProgressPayload { job_id: job_id.to_string(), percent },
+            );
+        },
+    )?;
+
+    let message = if write_file {
+        match write_checksum_file(archive_path, &checksums) {
+            Ok(path) => format!("Checksum file created: {}", path.display()),
+            Err(err) => format!("Failed to write checksum file: {err}"),
+        }
+    } else {
+        "Checksums created for the template.".to_string()
+    };
+    emit_log(app_handle, "system", &message, job_id);
+
+    Ok(checksums)
+}
+
+/// Total size of an archive's output: the single file, or every split volume.
 fn archive_output_bytes(archive_path: &std::path::Path) -> u64 {
     let single = std::fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0);
-    let (Some(parent), Some(file_name)) =
-        (archive_path.parent(), archive_path.file_name().and_then(|n| n.to_str()))
-    else {
-        return single;
-    };
-    let volume_prefix = format!("{}.", file_name);
-    let volumes: u64 = std::fs::read_dir(parent)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| {
-                    e.file_name().to_str().and_then(|n| n.strip_prefix(&volume_prefix)).is_some_and(
-                        |suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()),
-                    )
-                })
-                .filter_map(|e| e.metadata().ok())
-                .map(|m| m.len())
-                .sum()
-        })
-        .unwrap_or(0);
+    let volumes: u64 = split_volumes(archive_path)
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|m| m.len())
+        .sum();
     single + volumes
 }
 
@@ -2151,6 +2203,7 @@ fn run_depotdownloader_worker(
 
                         // === COMPRESSION PHASE ===
                         let mut final_output_path = output_path.clone();
+                        let mut archive_created = false;
                         let mut compression_cancelled = false;
                         if job_for_monitor.skip_compression {
                             emit_log(
@@ -2243,6 +2296,7 @@ fn run_depotdownloader_worker(
                                         },
                                     );
                                     final_output_path = result.archive_path;
+                                    archive_created = true;
                                 }
                                 Err(CompressionError::Failed(err)) => {
                                     // Genuine compression error: keep the
@@ -2269,6 +2323,50 @@ fn run_depotdownloader_worker(
                             }
                         }
                         // === END COMPRESSION ===
+
+                        // === CHECKSUMS ===
+                        // Only when something will use them: hashing re-reads the
+                        // whole archive, which takes minutes on large games. A
+                        // problem here never fails the job, the archive is done.
+                        let mut hashing_cancelled = false;
+                        if archive_created
+                            && (job_for_monitor.create_checksum_file
+                                || profiles_use_checksums(&job_for_monitor.template_profiles))
+                        {
+                            match create_checksums(
+                                &app_handle_clone,
+                                &final_output_path,
+                                &job_id_for_monitor,
+                                job_for_monitor.create_checksum_file,
+                            ) {
+                                Ok(checksums) => {
+                                    let metadata_state =
+                                        app_handle_clone.state::<TemplateMetadataState>();
+                                    if let Some(mut template_metadata) = metadata_state.get() {
+                                        template_metadata.set_checksums(checksums);
+                                        metadata_state.set(template_metadata);
+                                    }
+                                }
+                                Err(HashError::Failed(err)) => {
+                                    emit_log(
+                                        &app_handle_clone,
+                                        "system",
+                                        &format!("Could not create checksums: {err}. The archive was kept."),
+                                        &job_id_for_monitor,
+                                    );
+                                }
+                                Err(HashError::Cancelled) => {
+                                    hashing_cancelled = true;
+                                    emit_log(
+                                        &app_handle_clone,
+                                        "system",
+                                        "Checksums cancelled by user. The finished archive was kept.",
+                                        &job_id_for_monitor,
+                                    );
+                                }
+                            }
+                        }
+                        // === END CHECKSUMS ===
 
                         // === TEMPLATE GENERATION ===
                         // Generate the template text file next to the output. This
@@ -2315,9 +2413,10 @@ fn run_depotdownloader_worker(
                         }
                         // === END TEMPLATE GENERATION ===
 
-                        if compression_cancelled {
-                            // The user cancelled during compression. The uncompressed
-                            // output folder and its template are kept; mark the job
+                        if compression_cancelled || hashing_cancelled {
+                            // The user cancelled during compression or hashing. The
+                            // output (the uncompressed folder, or the finished archive
+                            // when hashing) and its template are kept; mark the job
                             // cancelled (not completed, so the frontend halts the queue
                             // instead of advancing) and clean up staging.
                             emit_status(&app_handle_clone, "cancelled", None, &job_id_for_monitor);
@@ -3496,6 +3595,23 @@ mod tests {
     }
 
     #[test]
+    fn split_volumes_are_ordered_by_number() {
+        let dir = std::env::temp_dir().join(format!(
+            "omnipacker_volumes_{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["g.7z.1000", "g.7z.999", "g.7z.001", "g.7z.sha256", "g.7z.", "g.7z.01a"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        assert_eq!(
+            super::split_volumes(&dir.join("g.7z")),
+            vec![dir.join("g.7z.001"), dir.join("g.7z.999"), dir.join("g.7z.1000")]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn stale_build_only_when_latest_is_newer() {
         // Lantern of the Laughless Saint: downloaded 24812169 while public moved on.
         assert!(is_stale_build("24812169", "25446194"));
@@ -3697,6 +3813,7 @@ mod tests {
             split_volume_size: String::new(),
             compression_level: Default::default(),
             test_archive: false,
+            create_checksum_file: false,
             uploader_name: String::new(),
             upload_date: String::new(),
             template_profiles: Vec::new(),

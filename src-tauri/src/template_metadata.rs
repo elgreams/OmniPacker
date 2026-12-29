@@ -12,6 +12,13 @@ pub struct TemplateDepot {
     pub manifest_id: String,
 }
 
+/// SHA-256 of one archive file (one entry per volume for split archives).
+#[derive(Clone, Debug, Serialize)]
+pub struct TemplateChecksum {
+    pub file_name: String,
+    pub sha256: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TemplateMetadata {
     pub game_name: String,
@@ -47,6 +54,13 @@ pub struct TemplateMetadata {
     /// matching entry in `depots`.
     pub primary_manifest_id: String,
     pub depots: Vec<TemplateDepot>,
+    /// Checksum of the archive when it is a single file. Empty for split
+    /// archives (one hash can't stand for several files) and when no
+    /// checksums were made. Feeds `{{sha256}}` outside a checksum list.
+    pub sha256: String,
+    /// One entry per archive file. Empty when there is no archive or it was
+    /// not hashed; the checksum list block is then left out.
+    pub checksums: Vec<TemplateChecksum>,
 }
 
 impl TemplateMetadata {
@@ -95,6 +109,8 @@ impl TemplateMetadata {
             primary_depot_id: metadata.primary_depot_id.clone(),
             primary_manifest_id,
             depots,
+            sha256: String::new(),
+            checksums: Vec::new(),
         }
     }
 
@@ -113,6 +129,15 @@ impl TemplateMetadata {
     /// Records when the package was produced, for `{{upload_datetime_utc}}`.
     pub fn set_packaged_at(&mut self, when: DateTime<Utc>) {
         self.upload_datetime_utc = format_utc_datetime(when);
+    }
+
+    /// Applies the archive checksums, which only exist after compression.
+    pub fn set_checksums(&mut self, checksums: Vec<TemplateChecksum>) {
+        self.sha256 = match checksums.as_slice() {
+            [only] => only.sha256.clone(),
+            _ => String::new(),
+        };
+        self.checksums = checksums;
     }
 }
 

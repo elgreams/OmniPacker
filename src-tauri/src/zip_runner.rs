@@ -51,6 +51,12 @@ impl SevenZipRunnerState {
         self.cancelled.store(false, Ordering::SeqCst);
     }
 
+    /// Whether the user cancelled this job's archive phase. Lets the hashing
+    /// step, which has no child process to kill, share the same Cancel path.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
     /// Kills the running 7-Zip child (if any) and clears it from state.
     /// Safe to call when no child is running.
     pub fn kill_child(&self) {

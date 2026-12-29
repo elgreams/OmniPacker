@@ -26,6 +26,9 @@ export const TEMPLATE_SINGLE_FIELDS = [
   // the looped Depot List line; these point at the primary depot specifically.
   "primary_depot_id",
   "primary_manifest_id",
+  // Hash of the finished archive. Empty for split archives, which have one hash
+  // per volume; those need the Checksums block.
+  "sha256",
   // Settings-sourced tokens kept last so the Settings-driven chips appear at the
   // end of the chip row. username comes from the "Uploader name" setting.
   "username",
@@ -35,6 +38,7 @@ export const TEMPLATE_SINGLE_FIELDS = [
   "upload_datetime_utc",
 ];
 export const TEMPLATE_DEPOT_FIELDS = ["depot_id", "depot_name", "manifest_id"];
+export const TEMPLATE_CHECKSUM_FIELDS = ["file_name", "sha256"];
 
 // Canonical OmniPacker credit line. Single source of truth on the JS side;
 // the backend renderer (template_renderer.rs) has a matching constant.
@@ -77,6 +81,17 @@ export const renderTemplateString = (
   return { output };
 };
 
+// Wraps list lines in a spoiler, optionally as a code block.
+const renderSpoiler = (title, lines, useCode) => {
+  const body = lines.join("\n");
+  return useCode
+    ? `[spoiler=${title}]\n[code=text]${body}[/code]\n[/spoiler]`
+    : `[spoiler=${title}]\n${body}\n[/spoiler]`;
+};
+
+const isSpoilerBlock = (type) =>
+  type === "depot_list" || type === "checksum_list";
+
 // Renders a block list against job metadata. `opts` injects the values that
 // come from Settings rather than the job ({username}/{upload_date}) and the
 // i18n error formatter (main.js passes `t`).
@@ -102,8 +117,12 @@ export const renderTemplateOutput = (blocks, metadata, opts) => {
     // preview matches job output.
     primary_depot_id: metadata.primary_depot_id || "",
     primary_manifest_id: metadata.primary_manifest_id || "",
+    sha256: metadata.sha256 || "",
   };
   const depots = Array.isArray(metadata.depots) ? metadata.depots : [];
+  const checksums = Array.isArray(metadata.checksums) ? metadata.checksums : [];
+  // Each part keeps its block type: a block can be left out (see
+  // checksum_list), so positions here don't always line up with `blocks`.
   const outputParts = [];
 
   for (const block of blocks) {
@@ -122,7 +141,7 @@ export const renderTemplateOutput = (blocks, metadata, opts) => {
       if (rendered.error) {
         return rendered;
       }
-      outputParts.push(rendered.output);
+      outputParts.push({ type: block.type, output: rendered.output });
       continue;
     }
 
@@ -137,12 +156,12 @@ export const renderTemplateOutput = (blocks, metadata, opts) => {
       if (rendered.error) {
         return rendered;
       }
-      outputParts.push(rendered.output);
+      outputParts.push({ type: block.type, output: rendered.output });
       continue;
     }
 
     if (block.type === "advertise_omnipacker") {
-      outputParts.push(OMNIPACKER_CREDIT);
+      outputParts.push({ type: block.type, output: OMNIPACKER_CREDIT });
       continue;
     }
 
@@ -182,17 +201,41 @@ export const renderTemplateOutput = (blocks, metadata, opts) => {
       }
 
       const title = block.config.title || "Depots";
-      const useCode = Boolean(block.config.useCodeBlock);
-      let depotOutput = `[spoiler=${title}]\n`;
-      if (useCode) {
-        depotOutput += "[code=text]";
+      outputParts.push({
+        type: block.type,
+        output: renderSpoiler(title, lines, Boolean(block.config.useCodeBlock)),
+      });
+      continue;
+    }
+
+    if (block.type === "checksum_list") {
+      if (checksums.length === 0) {
+        continue;
       }
-      depotOutput += lines.join("\n");
-      if (useCode) {
-        depotOutput += "[/code]";
+
+      const lineTemplate = block.config.lineTemplate || "";
+      const lines = [];
+      for (const checksum of checksums) {
+        const rendered = renderTemplateString(
+          lineTemplate,
+          TEMPLATE_CHECKSUM_FIELDS,
+          {
+            file_name: checksum.file_name || "",
+            sha256: checksum.sha256 || "",
+          },
+          formatError,
+        );
+        if (rendered.error) {
+          return rendered;
+        }
+        lines.push(rendered.output);
       }
-      depotOutput += "\n[/spoiler]";
-      outputParts.push(depotOutput);
+
+      const title = block.config.title || "Checksums (SHA-256)";
+      outputParts.push({
+        type: block.type,
+        output: renderSpoiler(title, lines, Boolean(block.config.useCodeBlock)),
+      });
     }
   }
 
@@ -200,15 +243,16 @@ export const renderTemplateOutput = (blocks, metadata, opts) => {
   for (let i = 0; i < outputParts.length; i += 1) {
     const current = outputParts[i];
     const next = outputParts[i + 1];
-    const currentType = blocks[i]?.type;
-    const nextType = blocks[i + 1]?.type;
-    output += current;
+    output += current.output;
     if (next !== undefined) {
       // Match CS.RIN-style spacing between default blocks.
       let separator = "\n";
-      if (currentType === "version" && nextType === "depot_list") {
+      if (current.type === "version" && isSpoilerBlock(next.type)) {
         separator = "\n\n";
-      } else if (currentType === "depot_list" && nextType === "uploaded_version") {
+      } else if (
+        isSpoilerBlock(current.type) &&
+        next.type === "uploaded_version"
+      ) {
         separator = "";
       }
       output += separator;

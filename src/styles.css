@@ -284,7 +284,8 @@ button {
   color: #f4d03f;
 }
 
-.queue-item-status.status-compressing {
+.queue-item-status.status-compressing,
+.queue-item-status.status-hashing {
   color: #f0ad4e;
 }
 

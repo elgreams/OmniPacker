@@ -23,7 +23,14 @@ const formatError = (key, params) =>
 
 let failures = 0;
 for (const testCase of fixture.cases) {
-  const result = renderTemplateOutput(testCase.blocks, fixture.metadata, {
+  // Mirrors TemplateMetadata::set_checksums: `sha256` only for a single file.
+  const checksums = testCase.checksums ?? [];
+  const metadata = {
+    ...fixture.metadata,
+    checksums,
+    sha256: checksums.length === 1 ? checksums[0].sha256 : "",
+  };
+  const result = renderTemplateOutput(testCase.blocks, metadata, {
     username: fixture.metadata.username,
     uploadDate: fixture.metadata.upload_date,
     uploadDateTimeUtc: fixture.metadata.upload_datetime_utc,

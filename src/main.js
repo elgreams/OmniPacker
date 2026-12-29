@@ -4,6 +4,7 @@ import fr from "./i18n/fr.js";
 import de from "./i18n/de.js";
 import ru from "./i18n/ru.js";
 import {
+  TEMPLATE_CHECKSUM_FIELDS,
   TEMPLATE_DEPOT_FIELDS,
   TEMPLATE_SINGLE_FIELDS,
   renderTemplateOutput as renderTemplateOutputShared,
@@ -47,6 +48,7 @@ const settingsCloseButton = document.querySelector(".settings-close-button");
 const skipCompressionToggle = document.getElementById("skip-compression-toggle");
 const compressionLevelSelect = document.getElementById("compression-level-select");
 const testArchiveToggle = document.getElementById("test-archive-toggle");
+const checksumFileToggle = document.getElementById("checksum-file-toggle");
 const outputDirToggle = document.getElementById("output-dir-toggle");
 const outputDirInput = document.getElementById("output-dir-input");
 const outputDirBrowse = document.getElementById("output-dir-browse");
@@ -147,6 +149,8 @@ const settingsState = {
   compressionLevel: "ultra",
   // Verify the archive (7z t) before the uncompressed copy is deleted.
   testArchive: false,
+  // Write <archive>.sha256 next to the finished archive.
+  createChecksumFile: false,
   compressionPasswordEnabled: false,
   compressionPassword: "",
   customCompressionArgs: "",
@@ -312,12 +316,20 @@ const TEMPLATE_DEFAULT_METADATA = {
       manifest_id: "4851806656204679952",
     },
   ],
+  sha256: "3f1c9a7e5b2d8046c1e9f7a3b5d20846e7c9a1f35b8d2046ce91f7a3b5d28046",
+  checksums: [
+    {
+      file_name: "Balatro.7z",
+      sha256: "3f1c9a7e5b2d8046c1e9f7a3b5d20846e7c9a1f35b8d2046ce91f7a3b5d28046",
+    },
+  ],
 };
 
 const TEMPLATE_BLOCK_TYPES = [
   { type: "title", labelKey: "template.block.title" },
   { type: "version", labelKey: "template.block.version" },
   { type: "depot_list", labelKey: "template.block.depot_list" },
+  { type: "checksum_list", labelKey: "template.block.checksum_list" },
   { type: "free_text", labelKey: "template.block.free_text" },
   { type: "uploaded_version", labelKey: "template.block.uploaded_version" },
   { type: "advertise_omnipacker", labelKey: "template.block.advertise_omnipacker" },
@@ -335,6 +347,11 @@ const TEMPLATE_DEFAULTS = {
   depot_list: {
     title: "\"[color=white]Depots & Manifests[/color]\"",
     lineTemplate: "{{depot_id}} - {{depot_name}} [Manifest {{manifest_id}}]",
+    useCodeBlock: true,
+  },
+  checksum_list: {
+    title: "\"[color=white]Checksums (SHA-256)[/color]\"",
+    lineTemplate: "{{file_name}}: {{sha256}}",
     useCodeBlock: true,
   },
   free_text: {
@@ -803,7 +820,8 @@ const renderTemplateBuilder = () => {
       blockEl.appendChild(field);
     }
 
-    if (block.type === "depot_list") {
+    if (block.type === "depot_list" || block.type === "checksum_list") {
+      const isChecksums = block.type === "checksum_list";
       const titleField = document.createElement("div");
       titleField.className = "template-block-field";
       const titleLabel = document.createElement("label");
@@ -821,7 +839,9 @@ const renderTemplateBuilder = () => {
       const lineField = document.createElement("div");
       lineField.className = "template-block-field";
       const lineLabel = document.createElement("label");
-      lineLabel.textContent = t("template.field.depotLine");
+      lineLabel.textContent = t(
+        isChecksums ? "template.field.checksumLine" : "template.field.depotLine",
+      );
       const lineInput = document.createElement("input");
       lineInput.type = "text";
       lineInput.value = block.config.lineTemplate || "";
@@ -830,7 +850,13 @@ const renderTemplateBuilder = () => {
       );
       lineField.appendChild(lineLabel);
       lineField.appendChild(lineInput);
-      appendTemplateChipRow(lineField, lineInput, block.id, "lineTemplate", TEMPLATE_DEPOT_FIELDS);
+      appendTemplateChipRow(
+        lineField,
+        lineInput,
+        block.id,
+        "lineTemplate",
+        isChecksums ? TEMPLATE_CHECKSUM_FIELDS : TEMPLATE_DEPOT_FIELDS,
+      );
       blockEl.appendChild(lineField);
 
       const codeRow = document.createElement("label");
@@ -846,6 +872,15 @@ const renderTemplateBuilder = () => {
       codeRow.appendChild(codeToggle);
       codeRow.appendChild(codeLabel);
       blockEl.appendChild(codeRow);
+
+      // The block disappears from the output when there is nothing to list,
+      // so say when that happens instead of leaving an unexplained gap.
+      if (isChecksums) {
+        const hint = document.createElement("span");
+        hint.className = "settings-hint";
+        hint.textContent = t("template.help.checksumList");
+        blockEl.appendChild(hint);
+      }
     }
 
     templateBlocksContainer.appendChild(blockEl);
@@ -941,20 +976,18 @@ const parseTemplatePayload = (payload) => {
       };
     } else if (block.type === "advertise_omnipacker") {
       sanitized = {};
-    } else if (block.type === "depot_list") {
+    } else if (block.type === "depot_list" || block.type === "checksum_list") {
+      const defaults = TEMPLATE_DEFAULTS[block.type];
       sanitized = {
-        title:
-          typeof config.title === "string"
-            ? config.title
-            : TEMPLATE_DEFAULTS.depot_list.title,
+        title: typeof config.title === "string" ? config.title : defaults.title,
         lineTemplate:
           typeof config.lineTemplate === "string"
             ? config.lineTemplate
-            : TEMPLATE_DEFAULTS.depot_list.lineTemplate,
+            : defaults.lineTemplate,
         useCodeBlock:
           typeof config.useCodeBlock === "boolean"
             ? config.useCodeBlock
-            : TEMPLATE_DEFAULTS.depot_list.useCodeBlock,
+            : defaults.useCodeBlock,
       };
     }
     return {
@@ -1265,6 +1298,9 @@ const loadSettings = () => {
       if (typeof parsed.testArchive === "boolean") {
         settingsState.testArchive = parsed.testArchive;
       }
+      if (typeof parsed.createChecksumFile === "boolean") {
+        settingsState.createChecksumFile = parsed.createChecksumFile;
+      }
       if (typeof parsed.compressionPasswordEnabled === "boolean") {
         settingsState.compressionPasswordEnabled =
           parsed.compressionPasswordEnabled;
@@ -1355,6 +1391,7 @@ const PERSISTED_SETTINGS_KEYS = [
   "skipCompression",
   "compressionLevel",
   "testArchive",
+  "createChecksumFile",
   "compressionPasswordEnabled",
   "customCompressionArgs",
   "splitArchiveEnabled",
@@ -1566,6 +1603,9 @@ const applySettingsToUI = () => {
   if (testArchiveToggle) {
     testArchiveToggle.checked = settingsState.testArchive;
   }
+  if (checksumFileToggle) {
+    checksumFileToggle.checked = settingsState.createChecksumFile;
+  }
   if (outputDirToggle) {
     outputDirToggle.checked = settingsState.outputDirEnabled;
   }
@@ -1751,6 +1791,7 @@ const createJob = ({
     status: "queued",
     logs: [],
     compressionProgress: null,
+    hashProgress: null,
     // Whole-job download progress from dd:progress. null until the first event.
     downloadProgress: null, // { jobPercent, completedDepots, totalDepots, depotPercent }
     // Snapshot of whether this job will compress, taken at start time so the
@@ -2150,6 +2191,7 @@ const resetJobForRetry = (job) => {
   job.backendJobId = null;
   job.stagingDir = null;
   job.compressionProgress = null;
+  job.hashProgress = null;
   job.downloadProgress = null;
   job.qrText = null;
   job.qrCaptureActive = false;
@@ -2412,6 +2454,8 @@ const mapStatusToJobState = (payload) => {
       return "running";
     case "compressing":
       return "compressing";
+    case "hashing":
+      return "hashing";
     case "completed":
       return "done";
     case "cancelled":
@@ -2485,7 +2529,8 @@ const setDownloadProgress = (job, payload) => {
 
 // Whole-job progress (0-100) spanning both phases. When the job compresses,
 // download fills the first half and compression the second half; otherwise the
-// download percent is the entire bar. Returns null when nothing is known yet.
+// download percent is the entire bar. Hashing comes after the archive is done,
+// so the bar stays full. Returns null when nothing is known yet.
 const getJobTotalProgress = (job) => {
   const downloadPercent = Number.isFinite(job.downloadProgress?.jobPercent)
     ? job.downloadProgress.jobPercent
@@ -2500,6 +2545,9 @@ const getJobTotalProgress = (job) => {
 
   if (job.status === "compressing") {
     return Math.round(50 + (compressionPercent ?? 0) / 2);
+  }
+  if (job.status === "hashing") {
+    return 100;
   }
   if (downloadPercent === null) {
     return null;
@@ -2988,6 +3036,7 @@ if (tauriEvent?.listen) {
       } else if (previousStatus === "compressing") {
         job.compressionProgress = null;
       }
+      job.hashProgress = nextStatus === "hashing" ? 0 : null;
       // A user cancel halts the entire queue rather than advancing to the next
       // job. The backend emits "cancelled" for both download- and
       // compression-phase cancels; everything else advances as before.
@@ -3069,6 +3118,20 @@ if (tauriEvent?.listen) {
     setDownloadProgress(job, payload);
   });
 
+  tauriEvent.listen("dd:hash_progress", (event) => {
+    const payload = event.payload ?? {};
+    const job = resolveEventJob(payload);
+    if (!job) {
+      warnOrphanEvent("dd:hash_progress", payload);
+      return;
+    }
+    const percent = Number(payload.percent);
+    if (job.status === "hashing" && Number.isFinite(percent)) {
+      job.hashProgress = percent;
+      renderQueue();
+    }
+  });
+
   // Listen for 7-Zip logs during compression
   tauriEvent.listen("7z:log", (event) => {
     const job = getRunningJob();
@@ -3136,6 +3199,7 @@ const buildJobMetadata = (job) => ({
   splitVolumeSize: resolveSplitVolumeSize(),
   compressionLevel: settingsState.compressionLevel,
   testArchive: settingsState.testArchive,
+  createChecksumFile: settingsState.createChecksumFile,
   // Global uploader handle, fed into the {{username}} token.
   uploaderName: settingsState.uploaderName || "",
   // Resolved upload date (manual text or today's date), fed into {{upload_date}}.
@@ -3266,7 +3330,11 @@ const cancelJob = async () => {
   cancelConfirmOpen = true;
   const confirmed = await openGenericConfirm(
     t("job.cancelConfirm.title"),
-    t("job.cancelConfirm.message"),
+    t(
+      job.status === "hashing"
+        ? "job.cancelConfirm.hashingMessage"
+        : "job.cancelConfirm.message",
+    ),
   ).finally(() => {
     cancelConfirmOpen = false;
   });
@@ -3279,7 +3347,11 @@ const cancelJob = async () => {
     pushJobLog(job, t("job.canceling"));
     renderAll();
 
-    const command = job.status === "compressing" ? "cancel_7zip" : "cancel_depotdownloader";
+    // Hashing shares the archive phase's cancel flag.
+    const command =
+      job.status === "compressing" || job.status === "hashing"
+        ? "cancel_7zip"
+        : "cancel_depotdownloader";
     await tauriInvoke(command);
 
     pushJobLog(job, t("job.cancelled"));
@@ -3591,6 +3663,8 @@ const renderQueue = () => {
         ? job.compressionProgress
         : 0;
       statusText = `${statusText} ${progress}%`;
+    } else if (job.status === "hashing") {
+      statusText = `${statusText} ${job.hashProgress ?? 0}%`;
     } else if (job.status === "running" && job.downloadProgress) {
       // The running phase is really the download phase once dd:progress arrives.
       // Show the download step's own progress and depot counter.
@@ -3701,6 +3775,7 @@ const renderQueue = () => {
     const showBar =
       totalProgressForBar !== null &&
       (job.status === "compressing" ||
+        job.status === "hashing" ||
         (job.status === "running" && job.downloadProgress));
     if (showBar) {
       const progressRow = document.createElement("div");
@@ -4071,6 +4146,13 @@ if (skipCompressionToggle) {
 if (testArchiveToggle) {
   testArchiveToggle.addEventListener("change", () => {
     settingsState.testArchive = testArchiveToggle.checked;
+    saveSettings();
+  });
+}
+
+if (checksumFileToggle) {
+  checksumFileToggle.addEventListener("change", () => {
+    settingsState.createChecksumFile = checksumFileToggle.checked;
     saveSettings();
   });
 }

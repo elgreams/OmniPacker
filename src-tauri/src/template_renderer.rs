@@ -16,6 +16,7 @@ pub enum TemplateBlock {
     Title { config: TitleConfig },
     Version { config: VersionConfig },
     DepotList { config: DepotListConfig },
+    ChecksumList { config: ChecksumListConfig },
     FreeText { config: FreeTextConfig },
     UploadedVersion { config: UploadedVersionConfig },
     AdvertiseOmnipacker {
@@ -43,6 +44,15 @@ pub struct DepotListConfig {
     pub use_code_block: Option<bool>,
     #[serde(rename = "maxDepots")]
     pub max_depots: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChecksumListConfig {
+    pub title: Option<String>,
+    #[serde(rename = "lineTemplate")]
+    pub line_template: String,
+    #[serde(rename = "useCodeBlock")]
+    pub use_code_block: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,10 +123,36 @@ fn block_type_name(block: &TemplateBlock) -> &'static str {
         TemplateBlock::Title { .. } => "title",
         TemplateBlock::Version { .. } => "version",
         TemplateBlock::DepotList { .. } => "depot_list",
+        TemplateBlock::ChecksumList { .. } => "checksum_list",
         TemplateBlock::FreeText { .. } => "free_text",
         TemplateBlock::UploadedVersion { .. } => "uploaded_version",
         TemplateBlock::AdvertiseOmnipacker { .. } => "advertise_omnipacker",
     }
+}
+
+/// Wraps list lines in a spoiler, optionally as a code block.
+fn render_spoiler(title: &str, lines: &[String], use_code: bool) -> String {
+    let body = lines.join("\n");
+    if use_code {
+        format!("[spoiler={title}]\n[code=text]{body}[/code]\n[/spoiler]")
+    } else {
+        format!("[spoiler={title}]\n{body}\n[/spoiler]")
+    }
+}
+
+/// Whether any selected profile shows checksums, i.e. has a checksum list or
+/// uses `{{sha256}}` in a text field. Hashing is skipped when nothing needs it.
+pub fn profiles_use_checksums(profiles: &[TemplateProfile]) -> bool {
+    let sha256_only = HashMap::from([("sha256".to_string(), String::new())]);
+    let uses_token = |text: &str| render_template_string(text, &sha256_only) != text;
+    profiles.iter().flat_map(|profile| &profile.blocks).any(|block| match block {
+        TemplateBlock::ChecksumList { .. } => true,
+        TemplateBlock::Title { config } => uses_token(&config.template),
+        TemplateBlock::Version { config } => uses_token(&config.template),
+        TemplateBlock::UploadedVersion { config } => uses_token(&config.template),
+        TemplateBlock::FreeText { config } => uses_token(&config.text),
+        TemplateBlock::DepotList { .. } | TemplateBlock::AdvertiseOmnipacker { .. } => false,
+    })
 }
 
 /// Renders a complete template with metadata
@@ -124,7 +160,9 @@ pub fn render_template(
     blocks: &[TemplateBlock],
     metadata: &TemplateMetadata,
 ) -> Result<String, String> {
-    let mut output_parts: Vec<String> = Vec::new();
+    // Each part keeps its block type: a block can be left out (see
+    // ChecksumList), so positions here don't always line up with `blocks`.
+    let mut output_parts: Vec<(&'static str, String)> = Vec::new();
 
     // Build base values for single-field tokens
     let mut base_values = HashMap::new();
@@ -141,6 +179,7 @@ pub fn render_template(
     base_values.insert("upload_datetime_utc".to_string(), metadata.upload_datetime_utc.clone());
     base_values.insert("primary_depot_id".to_string(), metadata.primary_depot_id.clone());
     base_values.insert("primary_manifest_id".to_string(), metadata.primary_manifest_id.clone());
+    base_values.insert("sha256".to_string(), metadata.sha256.clone());
 
     for block in blocks {
         let part = match block {
@@ -180,35 +219,47 @@ pub fn render_template(
                     lines.push(rendered);
                 }
 
-                // Build spoiler with optional code block
-                let mut depot_output = format!("[spoiler={}]\n", title);
-                if use_code {
-                    depot_output.push_str("[code=text]");
+                render_spoiler(title, &lines, use_code)
+            }
+
+            TemplateBlock::ChecksumList { config } => {
+                if metadata.checksums.is_empty() {
+                    continue;
                 }
-                depot_output.push_str(&lines.join("\n"));
-                if use_code {
-                    depot_output.push_str("[/code]");
+
+                let title = config
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or("Checksums (SHA-256)");
+
+                let mut lines = Vec::new();
+                for checksum in &metadata.checksums {
+                    let checksum_values = HashMap::from([
+                        ("file_name".to_string(), checksum.file_name.clone()),
+                        ("sha256".to_string(), checksum.sha256.clone()),
+                    ]);
+                    lines.push(render_template_string(&config.line_template, &checksum_values));
                 }
-                depot_output.push_str("\n[/spoiler]");
-                depot_output
+
+                render_spoiler(title, &lines, config.use_code_block.unwrap_or(false))
             }
         };
-        output_parts.push(part);
+        output_parts.push((block_type_name(block), part));
     }
 
     // Join parts with proper spacing (matching frontend logic)
     let mut output = String::new();
     for i in 0..output_parts.len() {
-        output.push_str(&output_parts[i]);
+        let (current_type, part) = &output_parts[i];
+        output.push_str(part);
 
-        if i + 1 < output_parts.len() {
-            let current_type = block_type_name(&blocks[i]);
-            let next_type = block_type_name(&blocks[i + 1]);
-
+        if let Some((next_type, _)) = output_parts.get(i + 1) {
             // Match CS.RIN-style spacing between default blocks
-            let separator = if current_type == "version" && next_type == "depot_list" {
+            let is_spoiler = |block_type: &str| matches!(block_type, "depot_list" | "checksum_list");
+            let separator = if *current_type == "version" && is_spoiler(next_type) {
                 "\n\n"
-            } else if current_type == "depot_list" && next_type == "uploaded_version" {
+            } else if is_spoiler(current_type) && *next_type == "uploaded_version" {
                 ""
             } else {
                 "\n"
@@ -377,7 +428,7 @@ pub fn write_template_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template_metadata::TemplateDepot;
+    use crate::template_metadata::{TemplateChecksum, TemplateDepot};
 
     #[test]
     fn values_are_inserted_verbatim_never_re_expanded() {
@@ -424,6 +475,8 @@ mod tests {
             upload_datetime_utc: String::new(),
             primary_depot_id: String::new(),
             primary_manifest_id: String::new(),
+            sha256: String::new(),
+            checksums: Vec::new(),
             depots: vec![
                 TemplateDepot {
                     depot_id: "2923300".to_string(),
@@ -490,6 +543,8 @@ mod tests {
             upload_datetime_utc: String::new(),
             primary_depot_id: String::new(),
             primary_manifest_id: String::new(),
+            sha256: String::new(),
+            checksums: Vec::new(),
             depots: vec![TemplateDepot {
                 depot_id: "2379781".to_string(),
                 depot_name: "Balatro".to_string(),
@@ -528,6 +583,8 @@ mod tests {
             upload_datetime_utc: String::new(),
             primary_depot_id: String::new(),
             primary_manifest_id: String::new(),
+            sha256: String::new(),
+            checksums: Vec::new(),
             depots: vec![],
         };
 
@@ -557,6 +614,8 @@ mod tests {
             upload_datetime_utc: String::new(),
             primary_depot_id: String::new(),
             primary_manifest_id: String::new(),
+            sha256: String::new(),
+            checksums: Vec::new(),
             depots: vec![TemplateDepot {
                 depot_id: "2923300".to_string(),
                 depot_name: "Balatro Content".to_string(),
@@ -636,6 +695,8 @@ mod tests {
             upload_datetime_utc: String::new(),
             primary_depot_id: String::new(),
             primary_manifest_id: String::new(),
+            sha256: String::new(),
+            checksums: Vec::new(),
             depots: vec![TemplateDepot {
                 depot_id: "2923300".to_string(),
                 depot_name: "Balatro Content".to_string(),
@@ -719,7 +780,7 @@ mod tests {
 
         let m = &fixture["metadata"];
         let s = |key: &str| m[key].as_str().unwrap().to_string();
-        let metadata = TemplateMetadata {
+        let mut metadata = TemplateMetadata {
             game_name: s("game_name"),
             os: s("os"),
             branch: s("branch"),
@@ -743,9 +804,25 @@ mod tests {
                     manifest_id: d["manifest_id"].as_str().unwrap().to_string(),
                 })
                 .collect(),
+            sha256: String::new(),
+            checksums: Vec::new(),
         };
 
         for case in fixture["cases"].as_array().unwrap() {
+            // Checksums vary per case (none, one file, split volumes). Going
+            // through set_checksums also pins when `{{sha256}}` is filled.
+            metadata.set_checksums(
+                case["checksums"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|c| TemplateChecksum {
+                        file_name: c["file_name"].as_str().unwrap().to_string(),
+                        sha256: c["sha256"].as_str().unwrap().to_string(),
+                    })
+                    .collect(),
+            );
             let name = case["name"].as_str().unwrap();
             let blocks: Vec<TemplateBlock> =
                 serde_json::from_value(case["blocks"].clone())
@@ -755,6 +832,31 @@ mod tests {
                 .unwrap_or_else(|e| panic!("case {name}: render failed: {e}"));
             assert_eq!(rendered, expected, "parity mismatch in case {name}");
         }
+    }
+
+    #[test]
+    fn profiles_use_checksums_only_when_something_shows_them() {
+        let profile = |blocks| vec![TemplateProfile { name: "p".to_string(), blocks }];
+        let free_text = |text: &str| {
+            profile(vec![TemplateBlock::FreeText {
+                config: FreeTextConfig { text: text.to_string() },
+            }])
+        };
+
+        // The built-ins must never make every job pay for hashing.
+        assert!(!profiles_use_checksums(&[]));
+        assert!(!profiles_use_checksums(&profile(create_default_template())));
+        assert!(!profiles_use_checksums(&profile(create_crew_template())));
+        assert!(!profiles_use_checksums(&free_text("sha256 of {{game_name}}")));
+
+        assert!(profiles_use_checksums(&free_text("Hash: {{ sha256 }}")));
+        assert!(profiles_use_checksums(&profile(vec![TemplateBlock::ChecksumList {
+            config: ChecksumListConfig {
+                title: None,
+                line_template: "{{file_name}}".to_string(),
+                use_code_block: None,
+            },
+        }])));
     }
 
     #[test]

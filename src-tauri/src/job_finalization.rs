@@ -1079,10 +1079,13 @@ mod tests {
         assert_eq!(candidate, root.join("Game.Build.1.Win64.Public (2)"));
 
         // Overwrite path: removing outputs clears every volume.
+        // The old checksum file goes too, or it would describe the new archive.
         fs::write(root.join("Game.Build.1.Win64.Public.7z.002"), b"x").unwrap();
+        fs::write(root.join("Game.Build.1.Win64.Public.7z.sha256"), b"x").unwrap();
         crate::depot_runner::remove_archive_outputs(&archive);
         assert_eq!(existing_archive_output(&archive), None);
         assert!(!root.join("Game.Build.1.Win64.Public.7z.002").exists());
+        assert!(!root.join("Game.Build.1.Win64.Public.7z.sha256").exists());
 
         fs::remove_dir_all(&root).ok();
     }

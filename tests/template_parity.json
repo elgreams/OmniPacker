@@ -145,6 +145,129 @@
         }
       ],
       "expected": "Balatro | A roguelike deckbuilder."
+    },
+    {
+      "name": "checksum_single_file_and_sha256_token",
+      "checksums": [
+        {
+          "file_name": "Game.7z",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      ],
+      "blocks": [
+        {
+          "type": "free_text",
+          "config": {
+            "text": "SHA-256: {{sha256}}"
+          }
+        },
+        {
+          "type": "version",
+          "config": {
+            "template": "v{{build_id}}"
+          }
+        },
+        {
+          "type": "checksum_list",
+          "config": {
+            "title": "Hashes",
+            "useCodeBlock": true,
+            "lineTemplate": "{{file_name}}: {{sha256}}"
+          }
+        },
+        {
+          "type": "uploaded_version",
+          "config": {
+            "template": "Uploaded {{build_id}}"
+          }
+        }
+      ],
+      "expected": "SHA-256: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nv18674832\n\n[spoiler=Hashes]\n[code=text]Game.7z: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad[/code]\n[/spoiler]Uploaded 18674832"
+    },
+    {
+      "name": "checksum_split_volumes_default_title_empty_sha256_token",
+      "checksums": [
+        {
+          "file_name": "Game.7z.001",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        {
+          "file_name": "Game.7z.002",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "blocks": [
+        {
+          "type": "free_text",
+          "config": {
+            "text": "SHA-256: {{sha256}}"
+          }
+        },
+        {
+          "type": "depot_list",
+          "config": {
+            "title": "Depots",
+            "lineTemplate": "{{depot_id}}",
+            "useCodeBlock": false,
+            "maxDepots": 1
+          }
+        },
+        {
+          "type": "checksum_list",
+          "config": {
+            "title": "",
+            "lineTemplate": "{{file_name}}: {{sha256}}"
+          }
+        },
+        {
+          "type": "advertise_omnipacker",
+          "config": {}
+        }
+      ],
+      "expected": "SHA-256: \n[spoiler=Depots]\n228989\n[/spoiler]\n[spoiler=Checksums (SHA-256)]\nGame.7z.001: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nGame.7z.002: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n[/spoiler]\nMade using [url=https://github.com/elgreams/OmniPacker]OmniPacker[/url]"
+    },
+    {
+      "name": "checksum_block_omitted_without_checksums",
+      "blocks": [
+        {
+          "type": "version",
+          "config": {
+            "template": "v{{build_id}}"
+          }
+        },
+        {
+          "type": "checksum_list",
+          "config": {
+            "title": "Hashes",
+            "useCodeBlock": true,
+            "lineTemplate": "{{file_name}}: {{sha256}}"
+          }
+        },
+        {
+          "type": "depot_list",
+          "config": {
+            "title": "Depots",
+            "lineTemplate": "{{depot_id}}",
+            "useCodeBlock": false,
+            "maxDepots": 1
+          }
+        },
+        {
+          "type": "checksum_list",
+          "config": {
+            "title": "Hashes",
+            "useCodeBlock": true,
+            "lineTemplate": "{{file_name}}: {{sha256}}"
+          }
+        },
+        {
+          "type": "uploaded_version",
+          "config": {
+            "template": "Uploaded {{build_id}}"
+          }
+        }
+      ],
+      "expected": "v18674832\n\n[spoiler=Depots]\n228989\n[/spoiler]Uploaded 18674832"
     }
   ]
 }
