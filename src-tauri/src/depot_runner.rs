@@ -129,10 +129,8 @@ struct RunningJobState {
     log_reader_threads: Option<(thread::JoinHandle<()>, thread::JoinHandle<()>)>,
     // Download-progress tracking. DepotDownloader announces every depot up front
     // with "Downloading depot <id> manifest" (phase 1), then downloads each in
-    // turn printing per-file "NN.NN%" lines and a "Depot <id> - Downloaded ..."
-    // completion line (phase 2). We count announced depots as the denominator,
-    // completed depots + the current depot's percent as the numerator, to drive
-    // a whole-job progress bar. See progress::DownloadProgress.
+    // turn printing "[progress]" byte counts and a "Depot <id> - Downloaded ..."
+    // completion line (phase 2). See DownloadProgress.
     progress: DownloadProgress,
 }
 
@@ -164,8 +162,37 @@ struct DownloadProgress {
     completed_depots: usize,
     /// Percent (0..=100) of the depot currently downloading.
     current_depot_percent: u8,
-    /// Last whole-job percent emitted, to avoid spamming identical events.
-    last_emitted_percent: Option<u8>,
+    /// Bytes done and total across all depots, from "[progress]" lines.
+    job_bytes: Option<(u64, u64)>,
+    /// Last (whole-job, depot) percents emitted, to avoid spamming identical
+    /// events.
+    last_emitted: Option<(u8, u8)>,
+}
+
+/// Printed by our DepotDownloader fork under `-progress`, a few times a second.
+/// These lines only drive the progress bars and are never shown in the console.
+fn is_progress_line(line: &str) -> bool {
+    line.starts_with("[progress] ")
+}
+
+/// `[progress] <depot> <done>/<total> <job done>/<job total>` to the depot and
+/// whole-job byte pairs.
+fn parse_progress_line(line: &str) -> Option<((u64, u64), (u64, u64))> {
+    let pair = |field: &str| -> Option<(u64, u64)> {
+        let (done, total) = field.split_once('/')?;
+        Some((done.parse().ok()?, total.parse().ok()?))
+    };
+    let mut fields = line.strip_prefix("[progress] ")?.split_whitespace().skip(1);
+    Some((pair(fields.next()?)?, pair(fields.next()?)?))
+}
+
+/// Rounds down, so 100 always means finished. None when there is nothing to
+/// download.
+fn byte_percent((done, total): (u64, u64)) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    Some((u128::from(done) * 100 / u128::from(total)).min(100) as u8)
 }
 
 impl DownloadProgress {
@@ -173,13 +200,18 @@ impl DownloadProgress {
         self.announced_depots.clear();
         self.completed_depots = 0;
         self.current_depot_percent = 0;
-        self.last_emitted_percent = None;
+        self.job_bytes = None;
+        self.last_emitted = None;
     }
 
-    /// Whole-job percent: completed depots count as 100 each, plus the in-flight
-    /// depot's percent, divided by the total announced. Returns None until at
-    /// least one depot has been announced (denominator unknown).
+    /// Whole-job percent by bytes. Until the first byte counts arrive, completed
+    /// depots count as 100 each, plus the in-flight depot's percent, divided by
+    /// the total announced. Returns None until at least one depot has been
+    /// announced (denominator unknown).
     fn job_percent(&self) -> Option<u8> {
+        if let Some(percent) = self.job_bytes.and_then(byte_percent) {
+            return Some(percent);
+        }
         let total = self.announced_depots.len();
         if total == 0 {
             return None;
@@ -195,6 +227,12 @@ impl DownloadProgress {
     /// advance the N/M counter even if the percent is unchanged). Pure: holds no
     /// AppHandle, so it is unit-testable.
     fn apply_line(&mut self, line: &str) -> (bool, bool) {
+        if let Some((depot_bytes, job_bytes)) = parse_progress_line(line) {
+            self.current_depot_percent = byte_percent(depot_bytes).unwrap_or(100);
+            self.job_bytes = Some(job_bytes);
+            return (true, false);
+        }
+
         static MANIFEST_ANNOUNCE_RE: OnceLock<Regex> = OnceLock::new();
         static DEPOT_DONE_RE: OnceLock<Regex> = OnceLock::new();
         static PERCENT_RE: OnceLock<Regex> = OnceLock::new();
@@ -216,13 +254,17 @@ impl DownloadProgress {
             (inserted, false)
         } else if depot_done.captures(line).is_some() {
             // A depot finished. Bump completed and reset the in-flight percent so
-            // the next depot starts its bar segment from 0.
+            // the next depot starts its bar from 0. After the last one there is no
+            // next depot, so its bar stays full.
             let total = self.announced_depots.len().max(1);
             if self.completed_depots < total {
                 self.completed_depots += 1;
             }
-            self.current_depot_percent = 0;
+            self.current_depot_percent = if self.completed_depots == total { 100 } else { 0 };
             (true, true)
+        } else if self.job_bytes.is_some() {
+            // Byte counts are more precise than the per-file percents below.
+            (false, false)
         } else if let Some(caps) = percent.captures(line) {
             // Phase 2: per-file percent within the current depot.
             if let Ok(p) = caps.get(1).unwrap().as_str().parse::<u8>() {
@@ -1672,7 +1714,8 @@ fn compression_summary(level: CompressionLevel, result: &CompressionResult) -> S
 /// isolated-storage location — keeping it in OmniPacker's portable-aware data
 /// folder alongside `login.dat`.
 fn build_depot_args(job: &JobMetadata, config_dir: Option<&str>) -> Result<Vec<String>, String> {
-    let mut args = Vec::new();
+    // Byte counts for the progress bars. See parse_progress_line.
+    let mut args = vec!["-progress".to_string()];
 
     if let Some(dir) = config_dir {
         if !dir.is_empty() {
@@ -2580,11 +2623,12 @@ fn emit_log(app_handle: &AppHandle, stream: &str, line: &str, job_id: &str) {
 }
 
 /// Parses a single DepotDownloader stdout line for download-progress signals and
-/// emits a `dd:progress` event when the whole-job percent changes.
+/// emits a `dd:progress` event when the whole-job or current depot percent changes.
 ///
 /// Recognized signals (see DownloadProgress):
 /// - `Downloading depot <id> manifest` — phase 1, announces a depot (denominator)
 /// - `Depot <id> - Downloaded <n> bytes` — a depot finished
+/// - `[progress] ...` — byte counts for the current depot and the whole job
 /// - `<NN.NN>% <path>` — per-file progress within the current depot
 ///
 /// Additive and self-contained: it does not interfere with the metadata parser
@@ -2607,11 +2651,12 @@ fn maybe_update_progress(app_handle: &AppHandle, line: &str, job_id: &str) {
         return;
     };
     // Skip identical-percent spam, but always emit on a depot-completion so the
-    // N/M counter advances even when the percent is unchanged.
-    if guard.progress.last_emitted_percent == Some(job_percent) && !depot_completed {
+    // N/M counter advances even when the percents are unchanged.
+    let percents = (job_percent, guard.progress.current_depot_percent);
+    if guard.progress.last_emitted == Some(percents) && !depot_completed {
         return;
     }
-    guard.progress.last_emitted_percent = Some(job_percent);
+    guard.progress.last_emitted = Some(percents);
     let payload = ProgressPayload {
         job_percent,
         completed_depots: guard.progress.completed_depots,
@@ -2880,6 +2925,10 @@ fn spawn_log_reader(
                 }
                 let line = decode_stream_bytes(&line_bytes);
                 debug_log!(log, "[DECODED] {line}");
+                if is_progress_line(&line) {
+                    maybe_update_progress(&app_handle, &line, &job_id);
+                    continue;
+                }
                 emit_log(&app_handle, &stream_name, &line, &job_id);
                 maybe_store_build_datetime(&app_handle, &line, &job_id);
                 maybe_update_progress(&app_handle, &line, &job_id);
@@ -3275,7 +3324,7 @@ fn is_executable(path: &PathBuf) -> bool {
 mod tests {
     use super::{
         depot_sort_key, is_stale_build, map_os_selection, select_primary_depot, DepotInfo,
-        DepotRunnerState, DownloadProgress,
+        is_progress_line, parse_progress_line, DepotRunnerState, DownloadProgress,
     };
 
     #[test]
@@ -3766,6 +3815,58 @@ mod tests {
     }
 
     #[test]
+    fn progress_bytes_weight_depots_by_size() {
+        // 50 MB depot followed by a 50 GB one: finishing the first must not jump
+        // the whole job to 50%.
+        let mut p = DownloadProgress::default();
+        p.apply_line("Downloading depot 1 manifest");
+        p.apply_line("Downloading depot 2 manifest");
+        p.apply_line("[progress] 1 0/50000000 0/50050000000");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(0), 0));
+
+        p.apply_line("[progress] 1 50000000/50000000 50000000/50050000000");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(0), 100));
+        p.apply_line("Depot 1 - Downloaded 1 bytes (50000000 bytes uncompressed)");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(0), 0));
+        assert_eq!(p.completed_depots, 1);
+
+        p.apply_line("[progress] 2 25000000000/50000000000 25050000000/50050000000");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(50), 50));
+
+        // The bar stays full after the last depot instead of dropping to 0.
+        p.apply_line("[progress] 2 50000000000/50000000000 50050000000/50050000000");
+        p.apply_line("Depot 2 - Downloaded 1 bytes (50000000000 bytes uncompressed)");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(100), 100));
+
+        p.reset();
+        assert_eq!((p.job_percent(), p.current_depot_percent), (None, 0));
+    }
+
+    #[test]
+    fn progress_rounds_down_and_handles_empty_depots() {
+        let mut p = DownloadProgress::default();
+        p.apply_line("Downloading depot 1 manifest");
+        p.apply_line("[progress] 1 999/1000 999/1000");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(99), 99));
+
+        p.apply_line("[progress] 1 0/0 0/0");
+        assert_eq!((p.job_percent(), p.current_depot_percent), (Some(100), 100));
+    }
+
+    #[test]
+    fn progress_line_detection_ignores_other_output() {
+        assert!(is_progress_line("[progress] 1 0/10 0/20"));
+        assert_eq!(parse_progress_line("[progress] 1 3/10 4/20"), Some(((3, 10), (4, 20))));
+        for line in [
+            " 50.00% depots/1/[progress] 1 0/10 0/20",
+            "Downloading depot 1",
+            "[progress] 1 garbage",
+        ] {
+            assert_eq!(parse_progress_line(line), None, "{line}");
+        }
+    }
+
+    #[test]
     fn os_selection_maps_each_arch() {
         assert_eq!(map_os_selection("Windows x64"), ("windows", "64"));
         assert_eq!(map_os_selection("Windows x86"), ("windows", "32"));
@@ -3820,7 +3921,9 @@ mod tests {
         let args = build_depot_args(&base_job(), None).unwrap();
         assert_eq!(
             args,
-            vec!["-app", "440", "-branch", "public", "-os", "windows", "-osarch", "64"]
+            vec![
+                "-progress", "-app", "440", "-branch", "public", "-os", "windows", "-osarch", "64"
+            ]
         );
     }
 
@@ -3832,7 +3935,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                "-app", "440", "-branch", "public", "-os", "windows", "-osarch", "64",
+                "-progress", "-app", "440", "-branch", "public", "-os", "windows", "-osarch", "64",
                 "-language", "german"
             ]
         );
@@ -3847,6 +3950,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
+                "-progress",
                 "-config-dir", "/cfg",
                 "-app", "440",
                 "-branch", "public",

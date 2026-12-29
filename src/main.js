@@ -2556,17 +2556,42 @@ const setDownloadProgress = (job, payload) => {
     depotPercent: Number(payload?.depotPercent) || 0,
   };
   const prev = job.downloadProgress;
+  job.downloadProgress = next;
+  if (job.status !== "running") {
+    return;
+  }
   if (
     !prev ||
-    prev.jobPercent !== next.jobPercent ||
     prev.completedDepots !== next.completedDepots ||
     prev.totalDepots !== next.totalDepots
   ) {
-    job.downloadProgress = next;
-    if (job.status === "running") {
-      renderQueue();
-    }
+    renderQueue();
+  } else if (
+    prev.jobPercent !== next.jobPercent ||
+    prev.depotPercent !== next.depotPercent
+  ) {
+    updateDownloadBars(job);
   }
+};
+
+const formatDownloadStatus = (job) =>
+  `${t("queue.status.downloading")} ${job.downloadProgress.jobPercent}%`;
+
+// Updates the running job's row in place. Percents change several times a
+// second, and rebuilding the queue that often would swallow clicks on it.
+const updateDownloadBars = (job) => {
+  const row = queueList?.querySelector(`[data-job-id="${job.id}"]`);
+  if (!row) {
+    return;
+  }
+  row.querySelector(".queue-item-status").textContent = formatDownloadStatus(job);
+  // Same order as renderQueue adds them: whole job, then current depot.
+  const percents = [getJobTotalProgress(job), job.downloadProgress.depotPercent];
+  const fills = row.querySelectorAll(".queue-item-progress-fill");
+  row.querySelectorAll(".queue-item-progress-percent").forEach((label, i) => {
+    label.textContent = `${percents[i]}%`;
+    fills[i].style.width = `${percents[i]}%`;
+  });
 };
 
 // Whole-job progress (0-100) spanning both phases. When the job compresses,
@@ -3709,17 +3734,8 @@ const renderQueue = () => {
       statusText = `${statusText} ${job.hashProgress ?? 0}%`;
     } else if (job.status === "running" && job.downloadProgress) {
       // The running phase is really the download phase once dd:progress arrives.
-      // Show the download step's own progress and depot counter.
-      const dp = job.downloadProgress;
-      statusText = t("queue.status.downloading");
-      if (dp.totalDepots > 0) {
-        statusText = `${statusText} ${dp.jobPercent}% · ${t("queue.depotCounter", {
-          completed: dp.completedDepots,
-          total: dp.totalDepots,
-        })}`;
-      } else {
-        statusText = `${statusText} ${dp.jobPercent}%`;
-      }
+      // Show the download step's own progress, not the whole-job total.
+      statusText = formatDownloadStatus(job);
     }
     status.textContent = statusText;
 
@@ -3820,23 +3836,41 @@ const renderQueue = () => {
         job.status === "hashing" ||
         (job.status === "running" && job.downloadProgress));
     if (showBar) {
-      const progressRow = document.createElement("div");
-      progressRow.className = "queue-item-progress-row";
+      const progressRows = document.createElement("div");
+      progressRows.className = "queue-item-progress-rows";
 
-      const label = document.createElement("div");
-      label.className = "queue-item-progress-label";
-      label.textContent = `${totalProgressForBar}%`;
+      const addProgressRow = (name, percent) => {
+        const caption = document.createElement("div");
+        caption.className = "queue-item-progress-label";
+        caption.textContent = name;
 
-      const bar = document.createElement("div");
-      bar.className = "queue-item-progress";
-      const fill = document.createElement("div");
-      fill.className = "queue-item-progress-fill";
-      fill.style.width = `${totalProgressForBar}%`;
-      bar.appendChild(fill);
+        const label = document.createElement("div");
+        label.className = "queue-item-progress-label queue-item-progress-percent";
+        label.textContent = `${percent}%`;
 
-      progressRow.appendChild(label);
-      progressRow.appendChild(bar);
-      row.appendChild(progressRow);
+        const bar = document.createElement("div");
+        bar.className = "queue-item-progress";
+        const fill = document.createElement("div");
+        fill.className = "queue-item-progress-fill";
+        fill.style.width = `${percent}%`;
+        bar.appendChild(fill);
+
+        progressRows.append(caption, label, bar);
+      };
+
+      addProgressRow(t("queue.progressTotal"), totalProgressForBar);
+      const dp = job.downloadProgress;
+      // With a single depot this would only repeat the download percent.
+      if (job.status === "running" && dp.totalDepots > 1) {
+        addProgressRow(
+          t("queue.progressDepot", {
+            current: Math.min(dp.completedDepots + 1, dp.totalDepots),
+            total: dp.totalDepots,
+          }),
+          dp.depotPercent,
+        );
+      }
+      row.appendChild(progressRows);
     }
 
     row.appendChild(meta);
