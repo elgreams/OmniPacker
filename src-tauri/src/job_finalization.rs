@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
@@ -16,17 +17,18 @@ use crate::steamcmd_api::LaunchOption;
 pub struct FinalizedOutput {
     /// Path to the final output directory.
     pub path: PathBuf,
-    /// Files one game depot overwrote from another during the merge.
+    /// Files one game depot replaced with a different version during the merge.
     pub collisions: Vec<DepotCollision>,
     /// What happened with steam_appid.txt, for the log. None when it's off.
     pub appid_file_note: Option<String>,
 }
 
-/// A non-shared depot that overwrote files already placed by an earlier depot.
+/// A non-shared depot that replaced files already placed by an earlier depot
+/// with different ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepotCollision {
     pub depot_id: String,
-    /// Overwritten paths, relative to steamapps/common, forward slashes.
+    /// Replaced paths, relative to steamapps/common, forward slashes.
     pub files: Vec<String>,
 }
 
@@ -282,7 +284,7 @@ fn assemble_temp_output(
     // Transform depots/ → steamapps/common/ and collect manifests → depotcache/
     // Returns a map of depot_id → manifest_id and a map of depot_id → install-script path
     let (manifest_map, install_scripts, collisions) =
-        transform_depots_to_steamapps(staging_dir, temp_dir, &install_dir_name)?;
+        transform_depots_to_steamapps(staging_dir, temp_dir, &install_dir_name, &metadata.depot_order)?;
 
     // Generate appmanifest_<appid>.acf and appmanifest_228980.acf (shared redistributables)
     let steamapps_dir = temp_dir.join("steamapps");
@@ -512,16 +514,20 @@ where
 /// All non-shared depots merge into a single installdir folder. Shared depots (redistributables,
 /// runtimes) each get their own sibling folder. This matches real Steam's on-disk layout.
 ///
+/// `depot_order` is the order Steam installs the depots in. Where depots contain
+/// the same file, the later depot's copy is kept.
+///
 /// # Returns
 /// A tuple of:
 /// - map of depot_id → actual manifest_id (extracted from .manifest filenames)
 /// - map of depot_id → install-script path, relative to the depot's installdir, using
 ///   Windows-style backslashes (only populated for depots that ship an `installscript.vdf`)
-/// - files a later non-shared depot overwrote during the merge (see [`DepotCollision`])
+/// - files a later non-shared depot replaced during the merge (see [`DepotCollision`])
 fn transform_depots_to_steamapps(
     staging_dir: &Path,
     temp_dir: &Path,
     install_dir_name: &str,
+    depot_order: &[String],
 ) -> Result<DepotTransform, String> {
     use crate::shared_depots::{get_shared_depot_install_dir, is_shared_depot};
 
@@ -540,18 +546,20 @@ fn transform_depots_to_steamapps(
     fs::create_dir_all(&depotcache_dir)
         .map_err(|e| format!("Failed to create depotcache/: {}", e))?;
 
-    // Files overwritten by a later non-shared depot during the merge.
+    // Files replaced by a later non-shared depot during the merge.
     let mut collisions: Vec<DepotCollision> = Vec::new();
 
-    // Merge in numeric depot-ID order. read_dir order is filesystem-dependent,
-    // so when depots overlap, which one's file survived used to vary by OS.
+    // Merge in Steam's order, which isn't always numeric: Half-Life 2 has empty
+    // placeholders in depot 234 that depot 221 fills in. Depots missing from
+    // `depot_order` go last by number, so the result never depends on read_dir.
     let mut depot_entries: Vec<_> = fs::read_dir(&depots_dir)
         .map_err(|e| format!("Failed to read depots directory: {}", e))?
         .collect::<Result<_, _>>()
         .map_err(|e| format!("Failed to read depot entry: {}", e))?;
     depot_entries.sort_by_key(|entry| {
         let name = entry.file_name().to_string_lossy().to_string();
-        (name.parse::<u64>().unwrap_or(u64::MAX), name)
+        let position = depot_order.iter().position(|id| *id == name).unwrap_or(usize::MAX);
+        (position, name.parse::<u64>().unwrap_or(u64::MAX), name)
     });
 
     for entry in depot_entries {
@@ -650,8 +658,8 @@ fn transform_depots_to_steamapps(
         )?;
 
         // Shared redist depots overlapping each other is normal; two game
-        // depots writing the same file is not (e.g. a global and a Steam China
-        // depot both selected), and the later depot silently won.
+        // depots with different versions of a file can mean a bad mix (e.g. a
+        // global and a Steam China depot both selected).
         if !is_shared_depot(&depot_id) && !replaced.is_empty() {
             let mut files: Vec<String> = replaced
                 .iter()
@@ -769,13 +777,43 @@ fn copy_link(src: &Path, dst: &Path) -> Result<(), String> {
     })
 }
 
+fn is_empty_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
+}
+
+/// Whether two files have the same contents. False when either can't be read.
+fn same_contents(a: &Path, b: &Path) -> bool {
+    let compare = || -> std::io::Result<bool> {
+        let (a, b) = (fs::File::open(a)?, fs::File::open(b)?);
+        if a.metadata()?.len() != b.metadata()?.len() {
+            return Ok(false);
+        }
+        let (mut a, mut b) = (BufReader::with_capacity(1 << 20, a), BufReader::with_capacity(1 << 20, b));
+        loop {
+            let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+            let n = left.len().min(right.len());
+            if n == 0 {
+                return Ok(left.len() == right.len());
+            }
+            if left[..n] != right[..n] {
+                return Ok(false);
+            }
+            a.consume(n);
+            b.consume(n);
+        }
+    };
+    compare().unwrap_or(false)
+}
+
 /// Moves the contents of `src` into `dst`, merging with anything already there.
 ///
 /// Entries whose destination doesn't exist yet are renamed wholesale (a whole
 /// subtree in one cheap metadata operation). When both sides are directories
 /// the move recurses so multiple depots can merge into one install folder. An
-/// existing destination file is replaced, matching the previous copy-merge,
-/// and its path is pushed to `replaced` so the caller can report collisions.
+/// existing destination file is replaced, and its path is pushed to `replaced`
+/// if the contents differ so the caller can report collisions. An empty file is
+/// taken as a placeholder for another depot's file: it never replaces one with
+/// contents, and filling it in isn't reported.
 ///
 /// Symbolic links are moved as links and never followed. When one side has a
 /// link and the other a real folder, the folder wins, because it has files.
@@ -830,7 +868,12 @@ where
                 continue;
             }
         } else if !src_is_dir && dst_path.is_file() {
-            replaced.push(dst_path.clone());
+            if !src_is_link && is_empty_file(&src_path) && !is_empty_file(&dst_path) {
+                continue;
+            }
+            if src_is_link || !(is_empty_file(&dst_path) || same_contents(&src_path, &dst_path)) {
+                replaced.push(dst_path.clone());
+            }
         }
 
         if fs::rename(&src_path, &dst_path).is_ok() {
@@ -1150,8 +1193,8 @@ mod tests {
     #[test]
     fn transform_reports_game_depot_collisions_in_id_order() {
         // Wonderia shape: global (2593341) and Steam China (2593343) Windows
-        // depots both downloaded, same files. The higher ID merges last and its
-        // overwrites are reported. Overlapping shared redists are not.
+        // depots both downloaded, same files. Without a known order the higher
+        // ID merges last and its overwrites are reported. Overlapping shared redists are not.
         let root = temp_dir("collisions");
         let staging = root.join("staging");
         let out = root.join("out");
@@ -1168,7 +1211,7 @@ mod tests {
         put("228989", "_CommonRedist/vcredist/2022/installscript.vdf", b"x");
         put("228990", "_CommonRedist/vcredist/2022/installscript.vdf", b"y");
 
-        let (_, _, collisions) = transform_depots_to_steamapps(&staging, &out, "Wonderia").unwrap();
+        let (_, _, collisions) = transform_depots_to_steamapps(&staging, &out, "Wonderia", &[]).unwrap();
 
         assert_eq!(
             collisions,
@@ -1181,6 +1224,69 @@ mod tests {
         let game = out.join("steamapps/common/Wonderia");
         assert_eq!(fs::read(game.join("Wonderia.exe")).unwrap(), b"china");
         assert!(game.join("data/global_only.pak").exists());
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn transform_merges_in_steam_order() {
+        // Half-Life 2 shape: 234 has an empty placeholder for a file in 221, and
+        // 221 has the newer copy of a file both ship. 233 repeats a file as is.
+        let root = temp_dir("steam_order");
+        let staging = root.join("staging");
+        let put = |depot: &str, rel: &str, body: &[u8]| {
+            let p = staging.join("depots").join(depot).join("19307283").join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        };
+        let fill = || {
+            put("221", "hl2/sound.vpk", b"sound");
+            put("221", "hl2/gameinfo.txt", b"from 221");
+            put("221", "hl2/shared.cfg", b"same");
+            put("233", "hl2/shared.cfg", b"same");
+            put("234", "hl2/sound.vpk", b"");
+            put("234", "hl2/gameinfo.txt", b"from 234");
+        };
+        let merge = |out: &str, order: &[&str]| {
+            fill();
+            let order: Vec<String> = order.iter().map(|id| id.to_string()).collect();
+            let out = root.join(out);
+            let (_, _, collisions) =
+                transform_depots_to_steamapps(&staging, &out, "Half-Life 2", &order).unwrap();
+            let read = |rel: &str| {
+                fs::read_to_string(out.join("steamapps/common/Half-Life 2/hl2").join(rel)).unwrap()
+            };
+            let collisions: Vec<_> =
+                collisions.into_iter().map(|c| (c.depot_id, c.files)).collect();
+            (read("sound.vpk"), read("gameinfo.txt"), collisions)
+        };
+
+        let gameinfo = vec!["Half-Life 2/hl2/gameinfo.txt".to_string()];
+        let (sound, info, collisions) = merge("steam", &["233", "234", "221"]);
+        assert_eq!((sound.as_str(), info.as_str()), ("sound", "from 221"));
+        // Neither the filled-in placeholder nor the identical file is reported
+        assert_eq!(collisions, vec![("221".to_string(), gameinfo.clone())]);
+
+        // Order unknown: by number, and the placeholder still doesn't win
+        let (sound, info, collisions) = merge("unknown", &[]);
+        assert_eq!((sound.as_str(), info.as_str()), ("sound", "from 234"));
+        assert_eq!(collisions, vec![("234".to_string(), gameinfo)]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn same_contents_compares_past_the_first_buffer() {
+        let root = temp_dir("same_contents");
+        let (a, b) = (root.join("a"), root.join("b"));
+        let mut data = vec![7u8; (1 << 20) + 100];
+        fs::write(&a, &data).unwrap();
+        fs::write(&b, &data).unwrap();
+        assert!(same_contents(&a, &b));
+        *data.last_mut().unwrap() = 8;
+        fs::write(&b, &data).unwrap();
+        assert!(!same_contents(&a, &b));
+        assert!(!same_contents(&a, &root.join("missing")));
 
         fs::remove_dir_all(&root).ok();
     }

@@ -167,8 +167,9 @@ impl RunningJobState {
 /// Whole-job download progress derived from DepotDownloader stdout.
 #[derive(Default)]
 struct DownloadProgress {
-    /// Distinct depot IDs announced via "Downloading depot <id> manifest".
-    announced_depots: std::collections::HashSet<String>,
+    /// Distinct depot IDs announced via "Downloading depot <id> manifest", in
+    /// the order they were announced, which is the order Steam installs them.
+    announced_depots: Vec<String>,
     /// Number of depots that printed their "Depot <id> - Downloaded ..." line.
     completed_depots: usize,
     /// Percent (0..=100) of the depot currently downloading.
@@ -272,8 +273,11 @@ impl DownloadProgress {
         if let Some(caps) = manifest_announce.captures(line) {
             // Phase 1: a depot was announced. Counts toward the denominator.
             let depot_id = caps.get(1).unwrap().as_str().to_string();
-            let inserted = self.announced_depots.insert(depot_id);
-            (inserted, false)
+            if self.announced_depots.contains(&depot_id) {
+                return (false, false);
+            }
+            self.announced_depots.push(depot_id);
+            (true, false)
         } else if depot_done.captures(line).is_some() {
             // A depot finished. Bump completed and reset the in-flight percent so
             // the next depot starts its bar from 0. After the last one there is no
@@ -777,13 +781,20 @@ fn derive_metadata_from_download(
     }
 
     // Retrieve parsed manifest-to-depot mappings, depot names, and dlcappids from download log output
-    let (parsed_manifest_to_depot, preflight_depot_names, parsed_dlcappids) = {
+    let (parsed_manifest_to_depot, preflight_depot_names, parsed_dlcappids, depot_order) = {
         app_handle
             .state::<DepotRunnerState>()
             .inner
             .lock()
             .ok()
-            .map(|guard| (guard.manifest_to_depot.clone(), guard.depot_names.clone(), guard.depot_dlcappids.clone()))
+            .map(|guard| {
+                (
+                    guard.manifest_to_depot.clone(),
+                    guard.depot_names.clone(),
+                    guard.depot_dlcappids.clone(),
+                    guard.progress.announced_depots.clone(),
+                )
+            })
             .unwrap_or_default()
     };
 
@@ -984,6 +995,7 @@ fn derive_metadata_from_download(
     );
     job_metadata.game_description = game_description;
     job_metadata.website = website;
+    job_metadata.depot_order = depot_order;
     // Best-effort: Steam's canonical install-folder name (config.installdir).
     // When available this is used verbatim as the merged depot folder name in
     // finalization; otherwise finalization falls back to the depot/game name.
@@ -1270,21 +1282,22 @@ fn downloaded_depot_ids(staging_dir: &std::path::Path) -> Vec<String> {
 /// Max overwritten paths listed per depot in the log; the rest are counted.
 const COLLISION_SAMPLE_FILES: usize = 10;
 
-/// Log lines describing files one game depot overwrote from another while
-/// merging into the install folder. Empty when there were no collisions.
+/// Log lines describing files one game depot replaced with a different version
+/// while merging into the install folder. Empty when there were no collisions.
 fn describe_depot_collisions(
     collisions: &[crate::job_finalization::DepotCollision],
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for collision in collisions {
         lines.push(format!(
-            "WARNING: depot {} overwrote {} file(s) from another depot in the same install folder. \
-             The download may mix two variants of the game (e.g. a regional depot); check the depot list.",
+            "WARNING: depot {} replaced {} file(s) from another depot with different versions. \
+             Some games are made this way, but it can also mean the download mixes two variants \
+             of the game (e.g. a regional depot); check the depot list.",
             collision.depot_id,
             collision.files.len()
         ));
         for file in collision.files.iter().take(COLLISION_SAMPLE_FILES) {
-            lines.push(format!("  overwritten: {file}"));
+            lines.push(format!("  replaced: {file}"));
         }
         let rest = collision.files.len().saturating_sub(COLLISION_SAMPLE_FILES);
         if rest > 0 {
@@ -3759,7 +3772,7 @@ mod tests {
             depot_id: "2593343".into(),
             files,
         }]);
-        assert!(lines[0].contains("depot 2593343 overwrote 12 file(s)"));
+        assert!(lines[0].contains("depot 2593343 replaced 12 file(s)"));
         assert_eq!(lines.len(), 1 + 10 + 1);
         assert_eq!(lines.last().unwrap(), "  ...and 2 more");
     }
@@ -3956,6 +3969,15 @@ mod tests {
         let (changed, _) = p.apply_line(" 50.00% depots/x/file");
         assert!(changed); // percent recorded
         assert_eq!(p.job_percent(), None);
+    }
+
+    #[test]
+    fn announced_depots_keep_steam_order() {
+        let mut p = DownloadProgress::default();
+        for id in ["233", "234", "221", "234", "224"] {
+            p.apply_line(&format!("Downloading depot {id} manifest"));
+        }
+        assert_eq!(p.announced_depots, ["233", "234", "221", "224"]);
     }
 
     #[test]

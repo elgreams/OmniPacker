@@ -83,6 +83,10 @@ pub struct JobMetadataFile {
     pub website: Option<String>,
     /// List of depots included in this job
     pub depots: Vec<DepotInfo>,
+    /// Depot IDs in the order Steam installs them, which decides whose file is
+    /// kept when depots overlap. Empty when unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depot_order: Vec<String>,
     /// Timestamp when appinfo was fetched
     pub appinfo_fetched_at: DateTime<Utc>,
     /// Metadata schema version
@@ -119,6 +123,7 @@ impl JobMetadataFile {
             game_description: String::new(),
             website: None,
             depots,
+            depot_order: Vec::new(),
             appinfo_fetched_at: Utc::now(),
             metadata_version: Some(METADATA_VERSION.to_string()),
         }
