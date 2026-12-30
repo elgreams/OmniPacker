@@ -1552,22 +1552,9 @@ const syncUploadDateUI = () => {
   }
 };
 
+// The size can be picked while splitting is off; only the checkbox turns it on.
 const syncSplitArchiveUI = () => {
-  if (!splitArchiveToggle || !splitSizePreset) {
-    return;
-  }
-  const enabled = splitArchiveToggle.checked;
-  const isCustom = splitSizePreset.value === "custom";
-  splitSizePreset.disabled = !enabled;
-  if (splitCustomSize) {
-    splitCustomSize.disabled = !enabled || !isCustom;
-  }
-  if (splitCustomUnit) {
-    splitCustomUnit.disabled = !enabled || !isCustom;
-  }
-  if (splitCustomRow) {
-    splitCustomRow.classList.toggle("active", isCustom);
-  }
+  splitCustomRow?.classList.toggle("active", splitSizePreset?.value === "custom");
 };
 
 const syncCompressionPasswordUI = (shouldFocus = false) => {
@@ -4468,7 +4455,6 @@ if (customCompressionArgsInput) {
 if (splitArchiveToggle) {
   splitArchiveToggle.addEventListener("change", () => {
     settingsState.splitArchiveEnabled = splitArchiveToggle.checked;
-    syncSplitArchiveUI();
     saveSettings();
   });
 }
