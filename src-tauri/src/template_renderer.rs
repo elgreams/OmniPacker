@@ -205,7 +205,11 @@ pub fn render_template(
                 let max_depots = config.max_depots.unwrap_or(100);
                 let depots_to_show = metadata.depots.iter().take(max_depots);
 
-                let title = config.title.as_deref().unwrap_or("Depots");
+                let title = config
+                    .title
+                    .as_deref()
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or("Depots");
                 let use_code = config.use_code_block.unwrap_or(false);
 
                 let mut lines = Vec::new();

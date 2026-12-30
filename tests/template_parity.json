@@ -123,6 +123,19 @@
       "expected": "[spoiler=Depots]\n228989\n2379781\n[/spoiler]\nv18674832"
     },
     {
+      "name": "depot_list_empty_title_uses_default",
+      "blocks": [
+        {
+          "type": "depot_list",
+          "config": {
+            "title": "",
+            "lineTemplate": "{{depot_id}}"
+          }
+        }
+      ],
+      "expected": "[spoiler=Depots]\n228989\n2379781\n[/spoiler]"
+    },
+    {
       "name": "upload_datetime_token",
       "blocks": [
         {
