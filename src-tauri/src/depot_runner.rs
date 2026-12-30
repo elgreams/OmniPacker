@@ -2425,7 +2425,7 @@ fn run_depotdownloader_worker(
                                         &app_handle_clone,
                                         "system",
                                         &format!(
-                                            "Blocked managed 7-Zip flags from custom args: {}",
+                                            "Ignored custom 7-Zip arguments that aren't allowed: {}",
                                             rejected.join(", ")
                                         ),
                                         &job_id_for_monitor,

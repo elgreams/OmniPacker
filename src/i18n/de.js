@@ -126,7 +126,7 @@ export default {
   "settings.compressionPasswordRequired": "Kompressionspasswort kann nicht aktiviert werden, ohne ein Passwort festzulegen.",
   "settings.compressionPasswordHint": "Header-Verschlüsselung (-mhe=on) ist standardmäßig bei Passwort aktiviert.",
   "settings.customCompressionArgsLabel": "Benutzerdefinierte 7-Zip-Argumente:",
-  "settings.customCompressionArgsHint": "Zusätzliche Flags für 7-Zip. OmniPacker passt -mmt und -md automatisch an; Änderungen können Probleme verursachen. Die Flags -t, -p, -bsp und -v sind nicht erlaubt (für -v die Aufteilen-Option verwenden).",
+  "settings.customCompressionArgsHint": "Zusätzliche Flags für 7-Zip. OmniPacker passt -mmt und -md automatisch an; Änderungen können Probleme verursachen. Die Flags -t, -p, -bsp, -sdel und -v sind nicht erlaubt (für -v die Aufteilen-Option verwenden).",
   "settings.splitArchiveToggle": "Archiv in Teile aufteilen",
   "settings.splitPresetDvd": "4.7 GB (DVD)",
   "settings.splitPresetCustom": "Benutzerdefiniert…",

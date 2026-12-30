@@ -126,7 +126,7 @@ export default {
   "settings.compressionPasswordRequired": "Compression password cannot be enabled without setting a password.",
   "settings.compressionPasswordHint": "Header encryption (-mhe=on) is enabled by default when a password is set.",
   "settings.customCompressionArgsLabel": "Custom 7-Zip arguments:",
-  "settings.customCompressionArgsHint": "Extra flags passed to 7-Zip. OmniPacker auto-tunes -mmt and -md for your system; overriding them may cause issues. Flags -t, -p, -bsp, and -v are not allowed (use the split setting for -v).",
+  "settings.customCompressionArgsHint": "Extra flags passed to 7-Zip. OmniPacker auto-tunes -mmt and -md for your system; overriding them may cause issues. Flags -t, -p, -bsp, -sdel, and -v are not allowed (use the split setting for -v).",
   "settings.splitArchiveToggle": "Split archive into volumes",
   "settings.splitPresetDvd": "4.7 GB (DVD)",
   "settings.splitPresetCustom": "Custom…",

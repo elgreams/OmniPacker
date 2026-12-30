@@ -278,32 +278,25 @@ pub fn archive_test_args(archive_or_first_volume: &Path, password: Option<&str>)
     ]
 }
 
-/// Checks whether a 7-Zip argument conflicts with flags managed by OmniPacker.
-/// Returns the matched prefix if blocked, or None if the arg is allowed.
-fn blocked_arg_prefix(arg: &str) -> Option<&'static str> {
-    let lower = arg.to_ascii_lowercase();
+/// Whether a custom 7-Zip argument has to be left out. Besides the flags
+/// OmniPacker sets itself, that's anything that isn't a flag (7-Zip would take
+/// it as the archive name), `--` (ends the flags, so later ones become file
+/// names) and `-sdel` (deletes the game files before the archive is tested).
+fn is_blocked_arg(arg: &str) -> bool {
     // `-v` is managed by the dedicated split setting; block it here so a custom
     // arg can't inject a conflicting second volume size.
-    const BLOCKED: &[&str] = &["-t", "-p", "-bsp", "-v", "a"];
-    for prefix in BLOCKED {
-        if *prefix == "a" {
-            if lower == "a" {
-                return Some(prefix);
-            }
-        } else if lower.starts_with(prefix) {
-            return Some(prefix);
-        }
-    }
-    None
+    const BLOCKED: &[&str] = &["-t", "-p", "-bsp", "-v", "-sdel", "--"];
+    let lower = arg.to_ascii_lowercase();
+    !lower.starts_with('-') || BLOCKED.iter().any(|prefix| lower.starts_with(prefix))
 }
 
-/// Filters custom user arguments, removing any that conflict with managed flags.
+/// Filters custom user arguments, removing any that aren't allowed.
 /// Returns (accepted_args, rejected_args).
 pub fn filter_custom_args(raw: &str) -> (Vec<String>, Vec<String>) {
     let mut accepted = Vec::new();
     let mut rejected = Vec::new();
     for token in raw.split_whitespace() {
-        if blocked_arg_prefix(token).is_some() {
+        if is_blocked_arg(token) {
             rejected.push(token.to_string());
         } else {
             accepted.push(token.to_string());
@@ -1023,6 +1016,13 @@ mod tests {
         let (accepted, rejected) = filter_custom_args("-mhe=off -v50m");
         assert!(accepted.contains(&"-mhe=off".to_string()));
         assert!(rejected.contains(&"-v50m".to_string()));
+    }
+
+    #[test]
+    fn custom_args_cannot_change_the_archive_name_or_delete_files() {
+        let (accepted, rejected) = filter_custom_args("foo a @list -- -sdel -SDEL -ms=off -snl");
+        assert_eq!(accepted, vec!["-ms=off", "-snl"]);
+        assert_eq!(rejected, vec!["foo", "a", "@list", "--", "-sdel", "-SDEL"]);
     }
 
     #[test]

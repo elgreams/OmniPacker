@@ -126,7 +126,7 @@ export default {
   "settings.compressionPasswordRequired": "Нельзя включить пароль сжатия без заданного пароля.",
   "settings.compressionPasswordHint": "Шифрование заголовков (-mhe=on) включено по умолчанию при наличии пароля.",
   "settings.customCompressionArgsLabel": "Пользовательские аргументы 7-Zip:",
-  "settings.customCompressionArgsHint": "Дополнительные флаги для 7-Zip. OmniPacker автоматически настраивает -mmt и -md; их изменение может вызвать проблемы. Флаги -t, -p, -bsp и -v запрещены (для -v используйте параметр разделения).",
+  "settings.customCompressionArgsHint": "Дополнительные флаги для 7-Zip. OmniPacker автоматически настраивает -mmt и -md; их изменение может вызвать проблемы. Флаги -t, -p, -bsp, -sdel и -v запрещены (для -v используйте параметр разделения).",
   "settings.splitArchiveToggle": "Разделить архив на тома",
   "settings.splitPresetDvd": "4.7 ГБ (DVD)",
   "settings.splitPresetCustom": "Другой…",
