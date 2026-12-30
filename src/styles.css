@@ -773,15 +773,35 @@ body.fixed-layout .advanced-depots-modal {
 
 /* Settings Modal */
 .settings-modal {
-  width: 1040px;
+  width: 760px;
   height: auto;
   min-height: 200px;
   max-height: calc(100% - 64px);
 }
 
-/* Only the options scroll, so the title and Close button stay visible. The
-   wrapper is needed because a height limit on the columns themselves would
-   add more columns sideways. */
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid #505050;
+}
+
+.settings-tab {
+  border: 1px solid #505050;
+  border-bottom: none;
+  background: #1d1c1c;
+  color: #a8a8a8;
+  padding: 5px 14px;
+}
+
+.settings-tab.active {
+  background: #2d2c2d;
+  color: #e6e6e6;
+  /* Covers the line below, so the tab joins its page */
+  margin-bottom: -1px;
+  padding-bottom: 6px;
+}
+
+/* Only the options scroll, so the tabs and Close button stay visible */
 .settings-scroll {
   min-height: 0;
   overflow-y: auto;
@@ -798,24 +818,33 @@ body.fixed-layout .advanced-depots-modal {
   opacity: 0.6;
 }
 
-.settings-content {
-  columns: 3;
-  column-gap: 24px;
+/* All pages share one grid cell, so the window keeps the size of the tallest */
+.settings-panels {
+  display: grid;
   padding: 8px 0;
+}
+
+.settings-panel {
+  grid-area: 1 / 1;
+  min-width: 0;
+  visibility: hidden;
+}
+
+.settings-panel.active {
+  visibility: visible;
+}
+
+.settings-panel-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
 }
 
 .settings-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  break-inside: avoid;
-  /* Not a margin: WebKit carries those over to the top of the next column */
-  padding-bottom: 13px;
-}
-
-/* Fixed column starts, so options don't move when a row opens */
-.settings-column-start {
-  break-before: column;
+  margin-bottom: 16px;
 }
 
 .settings-label {
@@ -933,6 +962,8 @@ body.fixed-layout .advanced-depots-modal {
 }
 
 .settings-delete-login-button {
+  align-self: flex-start;
+  min-width: 240px;
   padding: 8px 12px;
   background: #4a1a1a;
   border: 1px solid #6a2a2a;
@@ -946,6 +977,8 @@ body.fixed-layout .advanced-depots-modal {
 }
 
 .settings-check-update-button {
+  align-self: flex-start;
+  min-width: 240px;
   padding: 8px 12px;
   background: #2a2a2a;
   border: 1px solid #444;

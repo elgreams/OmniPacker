@@ -45,6 +45,8 @@ const qrCloseButton = document.querySelector(".qr-close-button");
 const settingsButton = document.querySelector(".settings-button");
 const settingsModalOverlay = document.querySelector(".settings-modal-overlay");
 const settingsCloseButton = document.querySelector(".settings-close-button");
+const settingsTabs = document.querySelectorAll(".settings-tab");
+const settingsPanels = document.querySelectorAll(".settings-panel");
 const skipCompressionToggle = document.getElementById("skip-compression-toggle");
 const compressionLevelSelect = document.getElementById("compression-level-select");
 const verifyDownloadToggle = document.getElementById("verify-download-toggle");
@@ -2175,6 +2177,23 @@ const refreshOutputDirFromBackend = async () => {
   }
 };
 
+const setActiveSettingsTab = (name) => {
+  settingsTabs.forEach((tab) => {
+    const isActive = tab.dataset.settingsTab === name;
+    tab.classList.toggle("active", isActive);
+    tab.setAttribute("aria-selected", String(isActive));
+  });
+  settingsPanels.forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `settings-panel-${name}`);
+  });
+};
+
+settingsTabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    setActiveSettingsTab(tab.dataset.settingsTab);
+  });
+});
+
 const openSettingsModal = () => {
   applySettingsToUI();
   void loadAppVersion();
@@ -2185,6 +2204,7 @@ const openSettingsModal = () => {
 const closeSettingsModal = () => {
   if (!isCompressionPasswordValid()) {
     window.alert(t("settings.compressionPasswordRequired"));
+    setActiveSettingsTab("compression");
     compressionPasswordInput?.focus();
     return;
   }
