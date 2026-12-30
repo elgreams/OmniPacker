@@ -105,7 +105,9 @@ pub fn save_profile(
     if trimmed.is_empty() {
         return Err("Profile name cannot be empty.".to_string());
     }
-    if is_reserved(trimmed) {
+    // Checked as the file name too: "standard!" would be saved as "standard"
+    let file_stem = sanitize_filename(trimmed);
+    if is_reserved(trimmed) || is_reserved(&file_stem) {
         return Err(format!(
             "\"{}\" is a reserved built-in profile. Choose a different name.",
             trimmed
@@ -116,7 +118,6 @@ pub fn save_profile(
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create profiles directory: {}", e))?;
 
-    let file_stem = sanitize_filename(trimmed);
     let path = dir.join(format!("{}.json", file_stem));
 
     let json = serde_json::to_string_pretty(&template_payload)
@@ -181,5 +182,6 @@ mod tests {
         assert!(is_reserved("Crew"));
         assert!(is_reserved("  STANDARD "));
         assert!(!is_reserved("mycustom"));
+        assert!(is_reserved(&sanitize_filename("standard!")));
     }
 }

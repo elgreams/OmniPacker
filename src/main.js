@@ -454,7 +454,7 @@ const profileDisplayName = (name) => {
 // everything else becomes `_`; trims leading/trailing `_`; empty -> "profile".
 // Used so a profile name maps to the same on-disk file the backend writes.
 const sanitizeProfileFilename = (name) => {
-  const sanitized = String(name || "").replace(/[^A-Za-z0-9_-]/g, "_");
+  const sanitized = String(name || "").replace(/[^A-Za-z0-9_-]/gu, "_");
   const trimmed = sanitized.replace(/^_+|_+$/g, "");
   return trimmed || "profile";
 };
@@ -1123,16 +1123,18 @@ const confirmSaveProfile = async () => {
     }
     return;
   }
-  if (isBuiltinProfileName(name)) {
+  // Different names can end up as the same file ("My Crew!" and "My_Crew")
+  const savedName = sanitizeProfileFilename(name);
+  if (isBuiltinProfileName(savedName)) {
     if (templateSaveError) {
       templateSaveError.textContent = t("template.save.errorReserved");
     }
     return;
   }
-  if (findProfile(name)) {
+  if (findProfile(savedName)) {
     const overwrite = await openGenericConfirm(
       t("template.overwrite.title"),
-      t("template.overwrite.message", { name })
+      t("template.overwrite.message", { name: savedName })
     );
     if (!overwrite) {
       return;
