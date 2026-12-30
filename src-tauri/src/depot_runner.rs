@@ -500,16 +500,12 @@ pub(crate) fn depot_selection_args(job: &JobMetadata) -> Result<Vec<String>, Str
             return Err(format!("Invalid manifest ID: {bad}"));
         }
     }
-    let mut args = Vec::new();
-    for d in &depots {
-        args.push("-depot".to_string());
-        args.push(d.to_string());
-    }
+    // One flag followed by all values: DepotDownloader ignores a repeated flag.
+    let mut args = vec!["-depot".to_string()];
+    args.extend(depots.iter().map(|d| d.to_string()));
     if pinned {
-        for m in &manifests {
-            args.push("-manifest".to_string());
-            args.push(m.to_string());
-        }
+        args.push("-manifest".to_string());
+        args.extend(manifests.iter().map(|m| m.to_string()));
     }
     Ok(args)
 }
@@ -3576,7 +3572,11 @@ mod tests {
         assert!(depot_selection_args(&job(&[], &[])).unwrap().is_empty());
         assert_eq!(
             depot_selection_args(&job(&["3321461", "3321465"], &[])).unwrap(),
-            vec!["-depot", "3321461", "-depot", "3321465"]
+            vec!["-depot", "3321461", "3321465"]
+        );
+        assert_eq!(
+            depot_selection_args(&job(&["1", "2"], &["5", "6"])).unwrap(),
+            vec!["-depot", "1", "2", "-manifest", "5", "6"]
         );
         assert_eq!(
             depot_selection_args(&job(&["3321461"], &["6937953032300562656"])).unwrap(),
