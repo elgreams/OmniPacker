@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use tauri::AppHandle;
 
-use crate::output_dir::resolve_scratch_dir;
+use crate::output_dir::{resolve_outputs_dir, resolve_scratch_dir};
 
 /// Generates a unique job ID in the format: <ISO8601_UTC_timestamp>_<short_unique_id>
 /// Example: 2026-01-05T11-30-02Z_a1b2c3
@@ -39,17 +39,33 @@ fn generate_short_id() -> String {
     result
 }
 
-/// Resolves the staging directory path for a job
-/// Returns: <scratch>/staging/<job_id>/
-pub fn resolve_staging_dir(app_handle: &AppHandle, job_id: &str) -> Result<PathBuf, String> {
-    let scratch_dir = resolve_scratch_dir(app_handle)?;
-    Ok(scratch_dir.join("staging").join(job_id))
+/// Where one job works and where its output goes. Looked up once when the job
+/// starts, so changing the output folder in Settings only affects later jobs.
+#[derive(Clone, Debug)]
+pub struct JobDirs {
+    /// `<scratch>/staging/<job_id>/`, where DepotDownloader downloads to
+    pub staging: PathBuf,
+    /// `<scratch>/.tmp_<job_id>/`, where the final layout is put together
+    pub temp_output: PathBuf,
+    /// The folder finished packages go in
+    pub outputs: PathBuf,
 }
 
-/// Creates the staging directory for a job
-/// Returns the path to the created staging directory
-pub fn create_staging_dir(app_handle: &AppHandle, job_id: &str) -> Result<PathBuf, String> {
-    let staging_dir = resolve_staging_dir(app_handle, job_id)?;
+impl JobDirs {
+    fn new(scratch: &Path, outputs: PathBuf, job_id: &str) -> Self {
+        Self {
+            staging: scratch.join("staging").join(job_id),
+            temp_output: scratch.join(format!(".tmp_{job_id}")),
+            outputs,
+        }
+    }
+}
+
+/// Resolves the job's folders and creates its staging directory
+pub fn create_job_dirs(app_handle: &AppHandle, job_id: &str) -> Result<JobDirs, String> {
+    let outputs = resolve_outputs_dir(app_handle)?;
+    let dirs = JobDirs::new(&resolve_scratch_dir(app_handle)?, outputs, job_id);
+    let staging_dir = &dirs.staging;
 
     if staging_dir.exists() {
         return Err(format!(
@@ -58,7 +74,7 @@ pub fn create_staging_dir(app_handle: &AppHandle, job_id: &str) -> Result<PathBu
         ));
     }
 
-    fs::create_dir_all(&staging_dir).map_err(|err| {
+    fs::create_dir_all(staging_dir).map_err(|err| {
         format!(
             "Failed to create staging directory {}: {}",
             staging_dir.display(),
@@ -66,19 +82,17 @@ pub fn create_staging_dir(app_handle: &AppHandle, job_id: &str) -> Result<PathBu
         )
     })?;
 
-    Ok(staging_dir)
+    Ok(dirs)
 }
 
-/// Deletes the staging directory for a job (used on failure)
-pub fn cleanup_staging_dir(app_handle: &AppHandle, job_id: &str) -> Result<(), String> {
-    let staging_dir = resolve_staging_dir(app_handle, job_id)?;
-
+/// Deletes the staging directory for a job
+pub fn cleanup_staging_dir(staging_dir: &Path) -> Result<(), String> {
     if !staging_dir.exists() {
         // Already cleaned up or never created
         return Ok(());
     }
 
-    fs::remove_dir_all(&staging_dir).map_err(|err| {
+    fs::remove_dir_all(staging_dir).map_err(|err| {
         format!(
             "Failed to cleanup staging directory {}: {}",
             staging_dir.display(),
@@ -189,6 +203,25 @@ mod tests {
         assert!(dir.join("staging").exists());
         assert!(dir.join(".tmp_2026-file").exists());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn job_dirs_are_the_ones_the_startup_sweep_cleans() {
+        let scratch = std::env::temp_dir().join(format!("omnipacker_jobdirs_{}", generate_short_id()));
+        let dirs = JobDirs::new(&scratch, scratch.join("outputs"), &generate_job_id());
+        fs::create_dir_all(dirs.staging.join("depots")).unwrap();
+        fs::create_dir_all(dirs.temp_output.join("steamapps")).unwrap();
+        fs::create_dir_all(&dirs.outputs).unwrap();
+
+        assert_eq!(dirs.staging.parent(), Some(scratch.join("staging").as_path()));
+        assert_eq!(remove_orphaned_temp_outputs(&scratch), 1);
+        assert!(!dirs.temp_output.exists());
+
+        cleanup_staging_dir(&dirs.staging).unwrap();
+        assert!(!dirs.staging.exists());
+        cleanup_staging_dir(&dirs.staging).unwrap(); // already gone is fine
+        assert!(dirs.outputs.exists());
+        fs::remove_dir_all(&scratch).ok();
     }
 
     #[test]

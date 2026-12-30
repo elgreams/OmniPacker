@@ -19,7 +19,7 @@ use crate::debug_console::{debug_eprintln, DebugConsoleState};
 use crate::debug_log::{debug_log, DebugLog};
 use crate::job_finalization::{finalize_job, resolve_archive_path};
 use crate::job_metadata::{BuildIdSource, DepotInfo, JobMetadataFile};
-use crate::job_staging::{cleanup_staging_dir, create_staging_dir, generate_job_id};
+use crate::job_staging::{cleanup_staging_dir, create_job_dirs, generate_job_id};
 use crate::manifest_preflight::{build_preflight_args, parse_preflight_output};
 use crate::steam_api::fetch_app_info;
 use crate::steamdb_api::fetch_build_date;
@@ -116,6 +116,8 @@ struct RunningJobState {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     job_id: Option<String>,
+    // Where the running job downloads to, for the cleanup when it's cancelled
+    staging_dir: Option<PathBuf>,
     build_datetime_utc: Option<DateTime<Utc>>,
     // Track per-depot timestamps and depot-manifest mappings during download
     depot_timestamps: std::collections::HashMap<String, DateTime<Utc>>,
@@ -319,6 +321,7 @@ impl DepotRunnerState {
                 child: None,
                 stdin: None,
                 job_id: None,
+                staging_dir: None,
                 build_datetime_utc: None,
                 depot_timestamps: std::collections::HashMap::new(),
                 manifest_to_depot: std::collections::HashMap::new(),
@@ -1948,22 +1951,33 @@ fn run_depotdownloader_worker(
     let path = match resolve_depotdownloader_path(&app_handle) {
         Ok(path) => path,
         Err(err) => {
+            emit_log(
+                &app_handle,
+                "system",
+                &format!("Failed to resolve DepotDownloader path: {err}"),
+                &job_id,
+            );
             emit_status(&app_handle, "error", None, &job_id);
             clear_runner_state(&state_handle, &job_id);
-            eprintln!("Failed to resolve DepotDownloader path: {err}");
             return;
         }
     };
 
-    let staging_dir = match create_staging_dir(&app_handle, &job_id) {
-        Ok(dir) => dir,
+    let dirs = match create_job_dirs(&app_handle, &job_id) {
+        Ok(dirs) => dirs,
         Err(err) => {
+            emit_log(
+                &app_handle,
+                "system",
+                &format!("Failed to prepare the job's folders: {err}"),
+                &job_id,
+            );
             emit_status(&app_handle, "error", None, &job_id);
             clear_runner_state(&state_handle, &job_id);
-            eprintln!("Failed to create staging directory: {err}");
             return;
         }
     };
+    let staging_dir = dirs.staging.clone();
 
     emit_log(
         &app_handle,
@@ -1988,7 +2002,7 @@ fn run_depotdownloader_worker(
             &job_id,
         );
         emit_status(&app_handle, "error", None, &job_id);
-        let _ = cleanup_staging_dir(&app_handle, &job_id);
+        let _ = cleanup_staging_dir(&staging_dir);
         clear_runner_state(&state_handle, &job_id);
         return;
     }
@@ -1997,7 +2011,7 @@ fn run_depotdownloader_worker(
     // so the ID has to be ours, not just set.
     if let Ok(guard) = state_handle.lock() {
         if guard.job_id.as_deref() != Some(job_id.as_str()) {
-            let _ = cleanup_staging_dir(&app_handle, &job_id);
+            let _ = cleanup_staging_dir(&staging_dir);
             return;
         }
     }
@@ -2026,7 +2040,7 @@ fn run_depotdownloader_worker(
                 &job_id,
             );
             emit_status(&app_handle, "error", None, &job_id);
-            let _ = cleanup_staging_dir(&app_handle, &job_id);
+            let _ = cleanup_staging_dir(&staging_dir);
             clear_runner_state(&state_handle, &job_id);
             return;
         }
@@ -2079,7 +2093,7 @@ fn run_depotdownloader_worker(
         Err(err) => {
             debug_log!(main_log, "Spawn FAILED: {err}");
             emit_status(&app_handle, "error", None, &job_id);
-            let _ = cleanup_staging_dir(&app_handle, &job_id);
+            let _ = cleanup_staging_dir(&staging_dir);
             clear_runner_state(&state_handle, &job_id);
             emit_log(
                 &app_handle,
@@ -2099,6 +2113,7 @@ fn run_depotdownloader_worker(
         guard.child = Some(child);
         guard.stdin = stdin;
         guard.job_id = Some(job_id.clone());
+        guard.staging_dir = Some(staging_dir.clone());
     }
 
     emit_status(&app_handle, "running", None, &job_id);
@@ -2129,6 +2144,7 @@ fn run_depotdownloader_worker(
     let app_handle_clone = app_handle.clone();
     let job_id_for_monitor = job_id.clone();
     let job_for_monitor = job.clone();
+    let dirs_for_monitor = dirs;
     let staging_dir_for_monitor = staging_dir.clone();
 
     thread::spawn(move || {
@@ -2141,7 +2157,7 @@ fn run_depotdownloader_worker(
                 Err(_) => {
                     emit_status(&app_handle_clone, "error", None, &job_id_for_monitor);
                     // Clean up staging on error
-                    let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                    let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                     return;
                 }
             };
@@ -2166,7 +2182,7 @@ fn run_depotdownloader_worker(
                     emit_status(&app_handle_clone, "error", None, &job_id_for_monitor);
                     eprintln!("Failed to wait on DepotDownloader: {err}");
                     // Clean up staging on error
-                    let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                    let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                     clear_runner_state(&state_handle, &job_id_for_monitor);
                     return;
                 }
@@ -2264,7 +2280,7 @@ fn run_depotdownloader_worker(
                             &job_id_for_monitor,
                         );
                         emit_status(&app_handle_clone, "error", None, &job_id_for_monitor);
-                        let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                        let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                         clear_runner_state(&state_handle, &job_id_for_monitor);
                         return;
                     }
@@ -2290,7 +2306,7 @@ fn run_depotdownloader_worker(
                         &job_id_for_monitor,
                     );
                     emit_status(&app_handle_clone, "error", None, &job_id_for_monitor);
-                    let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                    let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                     clear_runner_state(&state_handle, &job_id_for_monitor);
                     return;
                 }
@@ -2316,6 +2332,7 @@ fn run_depotdownloader_worker(
                 match finalize_job(
                     &app_handle_clone,
                     &job_id_for_monitor,
+                    &dirs_for_monitor,
                     compression_enabled,
                     launch_options.as_deref(),
                 ) {
@@ -2588,7 +2605,7 @@ fn run_depotdownloader_worker(
                         }
                         // Cleanup staging after finalization (kept output folder is
                         // separate from staging).
-                        let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                        let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                     }
                     Err(err) => {
                         emit_log(
@@ -2599,7 +2616,7 @@ fn run_depotdownloader_worker(
                         );
                         emit_status(&app_handle_clone, "finalization_failed", None, &job_id_for_monitor);
                         // Cleanup staging on finalization failure
-                        let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                        let _ = cleanup_staging_dir(&staging_dir_for_monitor);
                     }
                 }
             } else {
@@ -2611,7 +2628,7 @@ fn run_depotdownloader_worker(
                     "Job failed. Cleaning up staging directory.",
                     &job_id_for_monitor,
                 );
-                let _ = cleanup_staging_dir(&app_handle_clone, &job_id_for_monitor);
+                let _ = cleanup_staging_dir(&staging_dir_for_monitor);
             }
 
             clear_runner_state(&state_handle, &job_id_for_monitor);
@@ -2665,6 +2682,7 @@ pub fn cancel_depotdownloader(
     guard.child = None;
     guard.stdin = None;
     guard.job_id = None;
+    let staging_dir = guard.staging_dir.take();
     guard.reset_parse_state();
 
     // Emit "cancelled" (not "exited") so the frontend halts the whole queue
@@ -2679,7 +2697,9 @@ pub fn cancel_depotdownloader(
         "Job cancelled. Cleaning up staging directory.",
         &job_id,
     );
-    let _ = cleanup_staging_dir(&app_handle, &job_id);
+    if let Some(staging_dir) = staging_dir {
+        let _ = cleanup_staging_dir(&staging_dir);
+    }
 
     Ok(())
 }
@@ -2896,6 +2916,7 @@ fn run_preflight_before_download(
         guard.child = Some(child);
         guard.stdin = stdin;
         guard.job_id = Some(job_id.to_string());
+        guard.staging_dir = Some(staging_dir.to_path_buf());
     }
 
     let output_lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));

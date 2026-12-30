@@ -7,9 +7,8 @@ use tauri::AppHandle;
 
 use crate::acf_generator;
 use crate::job_metadata::JobMetadataFile;
-use crate::job_staging::resolve_staging_dir;
+use crate::job_staging::JobDirs;
 use crate::output_conflict::{request_output_conflict_resolution, OutputConflictChoice};
-use crate::output_dir::{resolve_outputs_dir, resolve_scratch_dir};
 use crate::steam_api::{sanitize_game_name, sanitize_install_dir};
 use crate::steamcmd_api::LaunchOption;
 
@@ -46,6 +45,7 @@ type DepotTransform = (
 /// # Arguments
 /// * `app_handle` - Tauri application handle
 /// * `job_id` - Unique job identifier
+/// * `dirs` - The job's folders, as resolved when it started
 /// * `compression_enabled` - Whether compression runs after finalization
 /// * `appid_file` - The game's launch options when steam_appid.txt should be
 ///   added, None to leave the game files alone
@@ -62,18 +62,19 @@ type DepotTransform = (
 pub fn finalize_job(
     app_handle: &AppHandle,
     job_id: &str,
+    dirs: &JobDirs,
     compression_enabled: bool,
     appid_file: Option<&[LaunchOption]>,
 ) -> Result<FinalizedOutput, String> {
     // Step 1: Load job.json from staging
-    let staging_dir = resolve_staging_dir(app_handle, job_id)?;
-    let job_metadata = load_and_validate_metadata(&staging_dir)?;
+    let staging_dir = dirs.staging.as_path();
+    let job_metadata = load_and_validate_metadata(staging_dir)?;
 
     // Step 2: Validate staging contents
-    validate_staging_contents(&staging_dir)?;
+    validate_staging_contents(staging_dir)?;
 
     // Step 3: Compute final output path
-    let mut final_output_path = compute_final_output_path(app_handle, &job_metadata)?;
+    let mut final_output_path = compute_final_output_path(&dirs.outputs, &job_metadata);
 
     // Step 4: Resolve output conflicts (overwrite/copy/cancel)
     let mut overwrite_existing = false;
@@ -112,8 +113,9 @@ pub fn finalize_job(
     }
 
     // Step 5: Build output in temp directory
-    let (temp_output_path, collisions, appid_file_note) =
-        build_temp_output(app_handle, job_id, &staging_dir, &job_metadata, appid_file)?;
+    let temp_output_path = dirs.temp_output.clone();
+    let (collisions, appid_file_note) =
+        build_temp_output(&temp_output_path, staging_dir, &job_metadata, appid_file)?;
 
     // Step 6: Remove existing output if overwrite was selected. Any failure
     // here must also drop the freshly assembled temp copy (it holds the whole
@@ -186,12 +188,7 @@ fn validate_staging_contents(staging_dir: &Path) -> Result<(), String> {
 }
 
 /// Step 3: Compute final output directory path
-fn compute_final_output_path(
-    app_handle: &AppHandle,
-    metadata: &JobMetadataFile,
-) -> Result<PathBuf, String> {
-    let outputs_dir = resolve_outputs_dir(app_handle)?;
-
+fn compute_final_output_path(outputs_dir: &Path, metadata: &JobMetadataFile) -> PathBuf {
     // Format: <GameNameSanitized>.Build.<BuildId>.<Platform>.<Branch>
     let sanitized_name = sanitize_game_name(&metadata.game_name);
     let folder_name = format!(
@@ -199,7 +196,7 @@ fn compute_final_output_path(
         sanitized_name, metadata.build_id, metadata.platform, metadata.branch
     );
 
-    Ok(outputs_dir.join(folder_name))
+    outputs_dir.join(folder_name)
 }
 
 pub fn resolve_archive_path(output_path: &Path) -> PathBuf {
@@ -217,36 +214,31 @@ pub fn resolve_archive_path(output_path: &Path) -> PathBuf {
 
 /// Step 5: Build output in temporary directory
 fn build_temp_output(
-    app_handle: &AppHandle,
-    job_id: &str,
+    temp_dir: &Path,
     staging_dir: &Path,
     metadata: &JobMetadataFile,
     appid_file: Option<&[LaunchOption]>,
-) -> Result<(PathBuf, Vec<DepotCollision>, Option<String>), String> {
+) -> Result<(Vec<DepotCollision>, Option<String>), String> {
     // Temp assembly lives in the scratch dir, which is on the same volume as the
     // final outputs dir (a hidden subfolder of the custom output dir, or <base>
     // by default), so the temp → final move stays an atomic rename.
-    let temp_dir = resolve_scratch_dir(app_handle)?.join(format!(".tmp_{}", job_id));
 
     // Clean up temp directory if it exists from a previous failure
     if temp_dir.exists() {
-        fs::remove_dir_all(&temp_dir)
+        fs::remove_dir_all(temp_dir)
             .map_err(|e| format!("Failed to cleanup existing temp directory: {}", e))?;
     }
 
     // Create temp directory structure
-    fs::create_dir_all(&temp_dir)
+    fs::create_dir_all(temp_dir)
         .map_err(|e| format!("Failed to create temp directory: {}", e))?;
 
     // A failure partway through assembly (most often a full disk while copying
     // the game files) would otherwise leave a game-sized .tmp_<job> copy behind
     // that nothing ever sweeps. Remove it before reporting the error.
-    let (collisions, note) = assemble_temp_output(&temp_dir, staging_dir, metadata, appid_file)
-        .inspect_err(|_| {
-            let _ = fs::remove_dir_all(&temp_dir);
-        })?;
-
-    Ok((temp_dir, collisions, note))
+    assemble_temp_output(temp_dir, staging_dir, metadata, appid_file).inspect_err(|_| {
+        let _ = fs::remove_dir_all(temp_dir);
+    })
 }
 
 /// Fills `temp_dir` with the final Steam-style layout (steamapps/common,
