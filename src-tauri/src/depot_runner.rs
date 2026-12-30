@@ -1451,9 +1451,6 @@ fn redact_7z_password_args(args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Compresses the finalized output folder using 7-Zip.
-/// On success, deletes the uncompressed folder and returns the archive path.
-/// On failure, leaves the folder intact and returns an error.
 /// Failure modes for `compress_output`. `Cancelled` means the user aborted the
 /// job mid-compression and must NOT be treated as a recoverable error (which
 /// would leave the uncompressed output and report the job as completed).
@@ -1539,6 +1536,9 @@ struct CompressionResult {
     elapsed: Duration,
 }
 
+/// Compresses the finalized output folder using 7-Zip.
+/// On success, deletes the uncompressed folder and returns the archive path.
+/// On failure, leaves the folder intact and returns an error.
 fn compress_output(
     app_handle: &AppHandle,
     output_path: &std::path::Path,
@@ -2187,6 +2187,17 @@ fn run_depotdownloader_worker(
                     status.code().unwrap_or(0) as u32
                 );
             }
+
+            // CRITICAL: Wait for the log reader threads first. The metadata needs
+            // every timestamp, and on failure the last lines say what went wrong.
+            if let Ok(mut guard) = state_handle.lock() {
+                if let Some((stdout_h, stderr_h)) = guard.log_reader_threads.take() {
+                    drop(guard); // Release lock before joining
+                    let _ = stdout_h.join();
+                    let _ = stderr_h.join();
+                }
+            }
+
             emit_log(
                 &app_handle_clone,
                 "system",
@@ -2195,24 +2206,6 @@ fn run_depotdownloader_worker(
             );
 
             if exit_code == Some(0) {
-                // Success: Wait for log readers to finish, then derive metadata
-                emit_log(
-                    &app_handle_clone,
-                    "system",
-                    "Waiting for log processing to complete...",
-                    &job_id_for_monitor,
-                );
-
-                // CRITICAL: Wait for log reader threads to finish before deriving metadata
-                // This ensures all timestamps are captured before we look them up
-                if let Ok(mut guard) = state_handle.lock() {
-                    if let Some((stdout_h, stderr_h)) = guard.log_reader_threads.take() {
-                        drop(guard); // Release lock before joining
-                        let _ = stdout_h.join();
-                        let _ = stderr_h.join();
-                    }
-                }
-
                 // Branch fallback check: DepotDownloader silently swaps in public
                 // for depots with no manifest on the requested branch, and the
                 // output would still be named after the requested branch.
