@@ -1978,32 +1978,25 @@ fn run_depotdownloader_worker(
         &job_id,
     );
 
-    // Scope state_wrapper so its Drop impl runs before we spawn the real DD
-    // process. The Drop impl kills any child stored in the mutex, so if it
-    // outlives the preflight it would kill the main download.
+    if let Err(err) =
+        run_preflight_before_download(&app_handle, &state_handle, &job, &job_id, &staging_dir)
     {
-        let state_wrapper = DepotRunnerState {
-            inner: state_handle.clone(),
-        };
+        emit_log(
+            &app_handle,
+            "system",
+            &format!("Preflight failed: {err}"),
+            &job_id,
+        );
+        emit_status(&app_handle, "error", None, &job_id);
+        let _ = cleanup_staging_dir(&app_handle, &job_id);
+        clear_runner_state(&state_handle, &job_id);
+        return;
+    }
 
-        if let Err(err) =
-            run_preflight_before_download(&app_handle, &state_wrapper, &job, &job_id, &staging_dir)
-        {
-            emit_log(
-                &app_handle,
-                "system",
-                &format!("Preflight failed: {err}"),
-                &job_id,
-            );
-            emit_status(&app_handle, "error", None, &job_id);
-            let _ = cleanup_staging_dir(&app_handle, &job_id);
-            clear_runner_state(&state_handle, &job_id);
-            return;
-        }
-    } // state_wrapper dropped here, before main DD spawn
-
+    // Cancelled during preflight. A retry may already have started the next job,
+    // so the ID has to be ours, not just set.
     if let Ok(guard) = state_handle.lock() {
-        if guard.job_id.is_none() {
+        if guard.job_id.as_deref() != Some(job_id.as_str()) {
             let _ = cleanup_staging_dir(&app_handle, &job_id);
             return;
         }
@@ -2152,6 +2145,11 @@ fn run_depotdownloader_worker(
                     return;
                 }
             };
+
+            // Cancelled, and possibly replaced by the next job already.
+            if lock.job_id.as_deref() != Some(job_id_for_monitor.as_str()) {
+                return;
+            }
 
             let Some(child) = lock.child.as_mut() else {
                 return;
@@ -2829,7 +2827,7 @@ fn clear_runner_state(state_handle: &Arc<Mutex<RunningJobState>>, job_id: &str) 
 
 fn run_preflight_before_download(
     app_handle: &AppHandle,
-    state: &DepotRunnerState,
+    state: &Arc<Mutex<RunningJobState>>,
     job: &JobMetadata,
     job_id: &str,
     staging_dir: &std::path::Path,
@@ -2893,7 +2891,6 @@ fn run_preflight_before_download(
 
     {
         let mut guard = state
-            .inner
             .lock()
             .map_err(|_| "Failed to lock DepotDownloader state".to_string())?;
         guard.child = Some(child);
@@ -2926,7 +2923,6 @@ fn run_preflight_before_download(
     let status = loop {
         let status = {
             let mut guard = state
-                .inner
                 .lock()
                 .map_err(|_| "Failed to lock DepotDownloader state".to_string())?;
 
@@ -2997,7 +2993,7 @@ fn run_preflight_before_download(
         return Ok(());
     }
 
-    if let Ok(mut guard) = state.inner.lock() {
+    if let Ok(mut guard) = state.lock() {
         if guard.job_id.as_deref() == Some(job_id) {
             if let Some(timestamp) = parsed.build_datetime_utc {
                 if guard.build_datetime_utc.is_none() {
