@@ -13,7 +13,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,12 +62,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
+          - platform: ubuntu-24.04
+            container: ubuntu:22.04
             build_script: ./scripts/build-linux-x64.sh
             artifact_name: linux-x64
             target: x86_64-unknown-linux-gnu
             arch: amd64
-          - platform: ubuntu-22.04-arm
+          - platform: ubuntu-24.04-arm
+            container: ubuntu:22.04
             build_script: ./scripts/build-linux-arm64.sh
             artifact_name: linux-arm64
             target: aarch64-unknown-linux-gnu
@@ -94,8 +96,18 @@ jobs:
             arch: arm64
 
     runs-on: ${{ matrix.platform }}
+    container: ${{ matrix.container }}
 
     steps:
+      # Bare containers are missing curl which is needed for rust step.
+      # It is also missing fuse so we need to set APPIMAGE_EXTRACT_AND_RUN=1.
+      - name: Install dependencies (Ubuntu)
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          apt-get update
+          apt-get install -y build-essential curl wget file git ca-certificates pkg-config python3 libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils rpm
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -108,12 +120,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Install dependencies (Ubuntu)
-        if: startsWith(matrix.platform, 'ubuntu')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils rpm
 
       - name: Install frontend dependencies
         run: npm install
