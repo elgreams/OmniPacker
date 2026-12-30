@@ -1600,7 +1600,6 @@ const setOutputDirStatus = (message, isError = false) => {
   outputDirStatus.classList.toggle("settings-hint-error", Boolean(message) && isError);
 };
 
-// Apply settings to UI
 // Selected templates that show checksums. Mirrors profiles_use_checksums in
 // template_renderer.rs, which makes the backend hash for those templates.
 const getChecksumProfileNames = () =>
@@ -1643,6 +1642,7 @@ const syncChecksumFileToggle = () => {
   }
 };
 
+// Apply settings to UI
 const applySettingsToUI = () => {
   if (skipCompressionToggle) {
     skipCompressionToggle.checked = settingsState.skipCompression;
@@ -4325,7 +4325,7 @@ if (compressionLevelSelect) {
 
 // Commits the current output-dir field to the backend: clears the override when
 // disabled or empty, otherwise validates+saves the path. Reflects backend
-// errors (missing/unwritable folder) inline and reverts the checkbox on failure.
+// errors (missing/unwritable folder) inline; the previous folder stays in effect.
 const commitOutputDir = async () => {
   if (!tauriInvoke || !outputDirToggle) {
     return;
@@ -4353,7 +4353,7 @@ const commitOutputDir = async () => {
     saveSettings();
     setOutputDirStatus(t("settings.outputDirSaved"));
   } catch (error) {
-    // The folder doesn't exist or isn't writable; surface the reason and revert.
+    // The folder doesn't exist or isn't writable; surface the reason.
     setOutputDirStatus(t("settings.outputDirError", { error }), true);
   }
 };
