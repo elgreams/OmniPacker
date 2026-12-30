@@ -4662,7 +4662,7 @@ const openAdvancedPicker = async () => {
     }
     renderAdvancedDepots();
   } catch (error) {
-    if (advancedDepotList) {
+    if (advancedDepotList && advancedState.appId === appId) {
       advancedDepotList.textContent = t("advanced.loadFailed", { error });
     }
   }
