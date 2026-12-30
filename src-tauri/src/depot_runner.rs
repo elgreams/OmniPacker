@@ -132,6 +132,9 @@ struct RunningJobState {
     // Depots DepotDownloader fell back to the public branch for because they
     // had no manifest on the requested branch ("Trying public branch" warning).
     branch_fallback_depots: std::collections::HashSet<String>,
+    // Symbolic links DepotDownloader could not create (normal on Windows
+    // without Developer Mode or administrator rights).
+    failed_links: usize,
     // Join handles for log reader threads (to ensure all logs are parsed before metadata derivation)
     log_reader_threads: Option<(thread::JoinHandle<()>, thread::JoinHandle<()>)>,
     // Download-progress tracking. DepotDownloader announces every depot up front
@@ -155,6 +158,7 @@ impl RunningJobState {
         self.depot_dlcappids.clear();
         self.branch_fallback_depots.clear();
         self.unavailable_depots.clear();
+        self.failed_links = 0;
         self.last_depot_mentioned = None;
         self.progress.reset();
     }
@@ -320,6 +324,7 @@ impl DepotRunnerState {
                 depot_dlcappids: std::collections::HashMap::new(),
                 branch_fallback_depots: std::collections::HashSet::new(),
                 unavailable_depots: std::collections::HashSet::new(),
+                failed_links: 0,
                 log_reader_threads: None,
                 progress: DownloadProgress::default(),
             })),
@@ -1012,6 +1017,38 @@ fn parse_branch_fallback(line: &str) -> Option<String> {
             .unwrap()
     });
     re.captures(line).map(|c| c[1].to_string())
+}
+
+/// Extracts the count from DepotDownloader's
+/// `Warning: 6 symbolic links could not be created, so those files are ...`
+fn parse_failed_links(line: &str) -> Option<usize> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^Warning: (\d+) symbolic links could not be created").unwrap()
+    });
+    re.captures(line)?[1].parse().ok()
+}
+
+fn failed_links_warning(count: usize, on_windows: bool) -> String {
+    let mut text = format!(
+        "WARNING: {count} shortcut file(s) (symbolic links) in this game could not be created. \
+         They are empty or missing in this package, so the game may not work."
+    );
+    if on_windows {
+        text.push_str(
+            " Windows only allows them with Developer Mode turned on or when OmniPacker is run \
+             as administrator. Do either one, then download the game again.",
+        );
+    }
+    text
+}
+
+/// Payload for `dd:failed_links`, shown as a warning on the job card.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FailedLinksPayload {
+    job_id: String,
+    count: usize,
 }
 
 /// Extracts the depot ID from `Depot 4783050 is not available from this account.`
@@ -2170,13 +2207,14 @@ fn run_depotdownloader_worker(
                 // Branch fallback check: DepotDownloader silently swaps in public
                 // for depots with no manifest on the requested branch, and the
                 // output would still be named after the requested branch.
-                let (fallback_depots, unavailable_depots, depot_dlcappids) = state_handle
+                let (fallback_depots, unavailable_depots, depot_dlcappids, failed_links) = state_handle
                     .lock()
                     .map(|g| {
                         (
                             g.branch_fallback_depots.clone(),
                             g.unavailable_depots.clone(),
                             g.depot_dlcappids.clone(),
+                            g.failed_links,
                         )
                     })
                     .unwrap_or_default();
@@ -2289,6 +2327,21 @@ fn run_depotdownloader_worker(
                             &format!("Finalization complete. Output: {}", output_path.display()),
                             &job_id_for_monitor,
                         );
+                        if failed_links > 0 {
+                            emit_log(
+                                &app_handle_clone,
+                                "system",
+                                &failed_links_warning(failed_links, cfg!(windows)),
+                                &job_id_for_monitor,
+                            );
+                            let _ = app_handle_clone.emit(
+                                "dd:failed_links",
+                                FailedLinksPayload {
+                                    job_id: job_id_for_monitor.clone(),
+                                    count: failed_links,
+                                },
+                            );
+                        }
                         for line in describe_depot_collisions(&finalized.collisions) {
                             emit_log(&app_handle_clone, "system", &line, &job_id_for_monitor);
                         }
@@ -3179,6 +3232,11 @@ fn maybe_store_build_datetime(app_handle: &AppHandle, line: &str, job_id: &str) 
             return;
         }
 
+        if let Some(count) = parse_failed_links(line) {
+            guard.failed_links = count;
+            return;
+        }
+
         if let Some(depot_id) = parse_unavailable_depot(line) {
             guard.unavailable_depots.insert(depot_id);
             return;
@@ -3614,6 +3672,15 @@ mod tests {
         let line = r#"Warning: Depot 3321461 does not have branch named "beta". Trying public branch."#;
         assert_eq!(super::parse_branch_fallback(line).as_deref(), Some("3321461"));
         assert_eq!(super::parse_branch_fallback("Downloading depot 3321461"), None);
+    }
+
+    #[test]
+    fn parses_dd_failed_links_warning() {
+        let line = "Warning: 6 symbolic links could not be created, so those files are empty or missing. First problem: bin/a: denied";
+        assert_eq!(super::parse_failed_links(line), Some(6));
+        assert_eq!(super::parse_failed_links("Created 6 of 6 symbolic links"), None);
+        assert!(super::failed_links_warning(6, true).contains("Developer Mode"));
+        assert!(!super::failed_links_warning(6, false).contains("Windows"));
     }
 
     #[test]

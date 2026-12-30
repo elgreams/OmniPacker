@@ -14,6 +14,7 @@ export default {
   "queue.progressTotal": "Всего",
   "queue.progressDepot": "Депо {{current}}/{{total}}",
   "queue.buildMismatch": "⚠ Старая сборка: получена {{downloaded}}, последняя {{latest}}",
+  "queue.failedLinks": "⚠ Не удалось создать ярлыков: {{count}}. Игра может не работать, подробности в консоли",
   "queue.stats": "{{size}} ({{percent}}% от {{source}}) · {{time}} · {{level}}",
   "queue.statsNoRatio": "{{size}} · {{time}} · {{level}}",
   "queue.statsLevel.ultra": "Ультра",

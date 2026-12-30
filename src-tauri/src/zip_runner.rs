@@ -315,6 +315,17 @@ pub fn filter_custom_args(raw: &str) -> (Vec<String>, Vec<String>) {
     (accepted, rejected)
 }
 
+/// Whether there is a symbolic link anywhere in `dir`.
+fn contains_link(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|t| t.is_symlink() || (t.is_dir() && contains_link(&entry.path())))
+        })
+    })
+}
+
 pub fn calculate_7z_compression_args(
     source_dir: &std::path::Path,
     output_archive: &std::path::Path,
@@ -446,10 +457,16 @@ pub fn calculate_7z_compression_args(
     }
 
     // Splice in user-supplied custom arguments (already filtered by caller)
-    if let Some(custom) = custom_args {
-        let (accepted, _rejected) = filter_custom_args(custom);
-        args.extend(accepted);
+    let custom = custom_args.map(|raw| filter_custom_args(raw).0).unwrap_or_default();
+
+    // Store links as links. Otherwise 7-Zip packs a copy of what they point to
+    // and fails on links without a target. 7-Zip refuses the same switch twice,
+    // so the user's own one takes priority.
+    let has_own_switch = custom.iter().any(|arg| arg.to_ascii_lowercase().starts_with("-snl"));
+    if !has_own_switch && contains_link(source_dir) {
+        args.push("-snl".to_string());
     }
+    args.extend(custom);
 
     // Split into volumes when requested. `split_volume_size` is a 7-Zip size
     // token (e.g. "100m", "4g") that makes 7-Zip emit archive.7z.001, .002, …
@@ -816,6 +833,34 @@ mod tests {
             .position(|a| a == "/tmp/out.7z")
             .expect("archive path present");
         assert!(v_idx < archive_idx, "-v must precede the archive path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_stored_as_links() {
+        let dir = std::env::temp_dir().join(format!("omnipacker_snl_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("game/lib")).unwrap();
+        let snl_args = |custom: Option<&str>| -> Vec<String> {
+            calculate_7z_compression_args(
+                &dir,
+                Path::new("/tmp/out.7z"),
+                None,
+                custom,
+                None,
+                CompressionLevel::default(),
+            )
+            .into_iter()
+            .filter(|a| a.starts_with("-snl"))
+            .collect()
+        };
+
+        assert!(snl_args(None).is_empty(), "nothing changes for games without links");
+        std::os::unix::fs::symlink("a.so.1", dir.join("game/lib/a.so")).unwrap();
+        assert_eq!(snl_args(None), ["-snl"]);
+        assert_eq!(snl_args(Some("-ms=on")), ["-snl"]);
+        assert_eq!(snl_args(Some("-snl-")), ["-snl-"], "7-Zip fails on a repeated switch");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -1867,6 +1867,8 @@ const createJob = ({
     // Set by dd:build_mismatch when Steam served an older build than the
     // branch's current one: { downloadedBuild, latestBuild }.
     buildMismatch: null,
+    // Set by dd:failed_links: number of symbolic links that could not be created.
+    failedLinks: 0,
     // Set by dd:compression_summary when the archive is done:
     // { level, elapsedSecs, sourceBytes, archiveBytes }.
     compressionSummary: null,
@@ -2263,6 +2265,7 @@ const resetJobForRetry = (job) => {
   job.steamGuardPending = false;
   job.steamGuardEmailPending = false;
   job.buildMismatch = null;
+  job.failedLinks = 0;
   job.compressionSummary = null;
 };
 
@@ -3240,6 +3243,17 @@ if (tauriEvent?.listen) {
     renderQueue();
   });
 
+  tauriEvent.listen("dd:failed_links", (event) => {
+    const payload = event.payload ?? {};
+    const job = resolveEventJob(payload);
+    if (!job) {
+      warnOrphanEvent("dd:failed_links", payload);
+      return;
+    }
+    job.failedLinks = Number(payload.count) || 0;
+    renderQueue();
+  });
+
   // Listen for DepotDownloader download progress
   tauriEvent.listen("dd:progress", (event) => {
     const payload = event.payload ?? {};
@@ -3942,6 +3956,13 @@ const renderQueue = () => {
         downloaded: job.buildMismatch.downloadedBuild,
         latest: job.buildMismatch.latestBuild,
       });
+      row.appendChild(warning);
+    }
+
+    if (job.failedLinks > 0) {
+      const warning = document.createElement("div");
+      warning.className = "queue-item-warning";
+      warning.textContent = t("queue.failedLinks", { count: job.failedLinks });
       row.appendChild(warning);
     }
 

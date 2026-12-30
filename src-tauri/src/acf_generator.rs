@@ -71,7 +71,8 @@ fn vdf_escape(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Calculates the total size of all files in a directory recursively
+/// Calculates the total size of all files in a directory recursively. Symbolic
+/// links are skipped, or their targets would be counted twice.
 pub(crate) fn calculate_size_on_disk(path: &Path) -> u64 {
     if !path.exists() {
         return 0;
@@ -86,6 +87,9 @@ pub(crate) fn calculate_size_on_disk(path: &Path) -> u64 {
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.filter_map(|e| e.ok()) {
             let entry_path = entry.path();
+            if crate::job_finalization::is_link(&entry_path) {
+                continue;
+            }
             if entry_path.is_dir() {
                 total_size += calculate_size_on_disk(&entry_path);
             } else if entry_path.is_file() {

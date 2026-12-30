@@ -487,6 +487,9 @@ where
             if !filter(&entry_path) {
                 continue;
             }
+            if is_link(&entry_path) {
+                continue;
+            }
             if entry_path.is_dir() {
                 total += calculate_dir_size_filtered(&entry_path, filter);
             } else if entry_path.is_file() {
@@ -682,7 +685,7 @@ fn scan_for_file(dir: &Path, root: &Path, name: &str) -> Option<String> {
     let mut subdirs = Vec::new();
     for entry in entries.filter_map(|e| e.ok()) {
         let path = entry.path();
-        if path.is_dir() {
+        if path.is_dir() && !is_link(&path) {
             // Skip DepotDownloader bookkeeping directories
             if path.file_name().map(|n| n == ".DepotDownloader").unwrap_or(false) {
                 continue;
@@ -732,6 +735,40 @@ fn atomic_finalize(temp_path: &Path, final_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `path` itself is a symbolic link, whatever it points to.
+pub(crate) fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Removes a symbolic link, never what it points to.
+fn remove_link(path: &Path) -> Result<(), String> {
+    // Windows removes links to folders with remove_dir
+    fs::remove_file(path)
+        .or_else(|_| fs::remove_dir(path))
+        .map_err(|e| format!("Failed to replace link {}: {}", path.display(), e))
+}
+
+/// Creates a symbolic link at `dst` with the same target as the one at `src`.
+fn copy_link(src: &Path, dst: &Path) -> Result<(), String> {
+    let copy = || -> std::io::Result<()> {
+        let target = fs::read_link(src)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
+            if fs::symlink_metadata(src)?.file_type().is_symlink_dir() {
+                symlink_dir(target, dst)
+            } else {
+                symlink_file(target, dst)
+            }
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(target, dst)
+    };
+    copy().map_err(|e| {
+        format!("Failed to copy link {} to {}: {}", src.display(), dst.display(), e)
+    })
+}
+
 /// Moves the contents of `src` into `dst`, merging with anything already there.
 ///
 /// Entries whose destination doesn't exist yet are renamed wholesale (a whole
@@ -739,6 +776,9 @@ fn atomic_finalize(temp_path: &Path, final_path: &Path) -> Result<(), String> {
 /// the move recurses so multiple depots can merge into one install folder. An
 /// existing destination file is replaced, matching the previous copy-merge,
 /// and its path is pushed to `replaced` so the caller can report collisions.
+///
+/// Symbolic links are moved as links and never followed. When one side has a
+/// link and the other a real folder, the folder wins, because it has files.
 ///
 /// If a rename fails (e.g. the scratch dir somehow spans volumes), that entry
 /// falls back to copy-then-delete, so the result is the same, just slower.
@@ -771,14 +811,25 @@ where
         }
 
         let dst_path = dst.join(entry.file_name());
-        let src_is_dir = src_path.is_dir();
+        let src_is_link = is_link(&src_path);
+        let src_is_dir = !src_is_link && src_path.is_dir();
 
-        if src_is_dir && dst_path.is_dir() {
-            move_dir_merge(&src_path, &dst_path, filter, replaced)?;
-            continue;
-        }
-
-        if !src_is_dir && dst_path.is_file() {
+        if is_link(&dst_path) {
+            // Both depots shipping the same link is not a collision
+            if !src_is_link || fs::read_link(&src_path).ok() != fs::read_link(&dst_path).ok() {
+                replaced.push(dst_path.clone());
+            }
+            remove_link(&dst_path)?;
+        } else if dst_path.is_dir() {
+            if src_is_dir {
+                move_dir_merge(&src_path, &dst_path, filter, replaced)?;
+                continue;
+            }
+            if src_is_link {
+                replaced.push(dst_path);
+                continue;
+            }
+        } else if !src_is_dir && dst_path.is_file() {
             replaced.push(dst_path.clone());
         }
 
@@ -787,7 +838,14 @@ where
         }
 
         // Fallback: copy then remove the source.
-        if src_is_dir {
+        if src_is_link {
+            if dst_path.is_file() {
+                fs::remove_file(&dst_path)
+                    .map_err(|e| format!("Failed to replace {}: {}", dst_path.display(), e))?;
+            }
+            copy_link(&src_path, &dst_path)?;
+            let _ = remove_link(&src_path);
+        } else if src_is_dir {
             copy_dir_recursive_filtered(&src_path, &dst_path, filter)?;
             fs::remove_dir_all(&src_path).map_err(|e| {
                 format!("Failed to remove moved directory {}: {}", src_path.display(), e)
@@ -836,7 +894,9 @@ where
 
         let dst_path = dst.join(entry.file_name());
 
-        if src_path.is_dir() {
+        if is_link(&src_path) {
+            copy_link(&src_path, &dst_path)?;
+        } else if src_path.is_dir() {
             copy_dir_recursive_filtered(&src_path, &dst_path, filter)?;
         } else {
             fs::copy(&src_path, &dst_path).map_err(|e| {
@@ -870,7 +930,9 @@ mod e2e {
         fs::create_dir_all(dst).unwrap();
         for entry in fs::read_dir(src).unwrap().flatten() {
             let to = dst.join(entry.file_name());
-            if entry.path().is_dir() {
+            if is_link(&entry.path()) {
+                copy_link(&entry.path(), &to).unwrap();
+            } else if entry.path().is_dir() {
                 copy_tree(&entry.path(), &to);
             } else {
                 fs::copy(entry.path(), to).unwrap();
@@ -1137,6 +1199,83 @@ mod tests {
         move_dir_merge(&src, &dst, |_| true, &mut replaced).unwrap();
         assert_eq!(fs::read(dst.join("same.txt")).unwrap(), b"new");
         assert_eq!(replaced, vec![dst.join("same.txt")]);
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_moved_as_links_and_not_counted() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("move_links");
+        let depot_a = root.join("a");
+        let depot_b = root.join("b");
+        let game = root.join("game");
+        fs::create_dir_all(depot_a.join("lib")).unwrap();
+        fs::create_dir_all(depot_b.join("lib")).unwrap();
+        fs::write(depot_a.join("lib/libfoo.so.1.2"), b"12345").unwrap();
+        symlink("libfoo.so.1.2", depot_a.join("lib/libfoo.so")).unwrap();
+        symlink("lib", depot_a.join("lib64")).unwrap();
+        // Only resolves once depot b is merged in
+        symlink("lib/other.so", depot_a.join("other")).unwrap();
+        fs::write(depot_b.join("lib/other.so"), b"678").unwrap();
+        symlink("lib", depot_b.join("lib64")).unwrap();
+
+        // Counted once: not through the file link or the folder link
+        assert_eq!(calculate_dir_size_filtered(&depot_a, |_| true), 5);
+
+        let mut replaced = Vec::new();
+        move_dir_merge(&depot_a, &game, |_| true, &mut replaced).unwrap();
+        move_dir_merge(&depot_b, &game, |_| true, &mut replaced).unwrap();
+
+        assert!(replaced.is_empty(), "the same link in both depots is fine: {replaced:?}");
+        assert_eq!(fs::read_link(game.join("lib/libfoo.so")).unwrap(), Path::new("libfoo.so.1.2"));
+        assert_eq!(fs::read_link(game.join("lib64")).unwrap(), Path::new("lib"));
+        assert_eq!(fs::read(game.join("other")).unwrap(), b"678");
+        assert_eq!(crate::acf_generator::calculate_size_on_disk(&game), 8);
+
+        // The fallback for moves across drives keeps links too
+        let copy = root.join("copy");
+        copy_dir_recursive_filtered(&game, &copy, |_| true).unwrap();
+        assert_eq!(fs::read_link(copy.join("lib64")).unwrap(), Path::new("lib"));
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn merging_never_writes_through_a_link() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("link_conflicts");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        let outside = root.join("outside");
+        for dir in [&src.join("folder"), &dst.join("real"), &outside] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        fs::write(dst.join("real/data"), b"data").unwrap();
+        // A folder and a file arriving where there is a link
+        fs::write(src.join("folder/new"), b"new").unwrap();
+        symlink(&outside, dst.join("folder")).unwrap();
+        fs::write(src.join("keep"), b"changed").unwrap();
+        symlink(outside.join("keep.txt"), dst.join("keep")).unwrap();
+        // A link arriving where there is a folder with files
+        symlink("folder", src.join("real")).unwrap();
+
+        let mut replaced = Vec::new();
+        move_dir_merge(&src, &dst, |_| true, &mut replaced).unwrap();
+        replaced.sort();
+
+        assert_eq!(replaced, vec![dst.join("folder"), dst.join("keep"), dst.join("real")]);
+        assert!(!is_link(&dst.join("folder")));
+        assert_eq!(fs::read(dst.join("folder/new")).unwrap(), b"new");
+        assert_eq!(fs::read(dst.join("keep")).unwrap(), b"changed");
+        assert_eq!(fs::read(dst.join("real/data")).unwrap(), b"data");
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+        assert!(!outside.join("new").exists());
 
         fs::remove_dir_all(&root).ok();
     }

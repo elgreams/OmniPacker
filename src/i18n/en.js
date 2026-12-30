@@ -14,6 +14,7 @@ export default {
   "queue.progressTotal": "Total",
   "queue.progressDepot": "Depot {{current}}/{{total}}",
   "queue.buildMismatch": "⚠ Old build: got {{downloaded}}, latest is {{latest}}",
+  "queue.failedLinks": "⚠ Shortcut files that could not be created: {{count}}. The game may not work, see the console",
   "queue.stats": "{{size}} ({{percent}}% of {{source}}) · {{time}} · {{level}}",
   "queue.statsNoRatio": "{{size}} · {{time}} · {{level}}",
   "queue.statsLevel.ultra": "Ultra",
