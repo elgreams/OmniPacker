@@ -2224,7 +2224,7 @@ const updateSteamGuardEmailMessage = (line) => {
   }
   const provider = extractSteamGuardEmailProvider(line);
   steamGuardEmailState.provider = provider;
-  steamGuardEmailMessage.textContent = `STEAM GUARD! Please enter the auth code sent to the email at ${provider}`;
+  steamGuardEmailMessage.textContent = t("steamGuard.email.message", { provider });
 };
 
 const openSteamGuardEmailModal = (line, jobId) => {

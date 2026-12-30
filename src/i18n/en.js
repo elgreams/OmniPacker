@@ -234,6 +234,8 @@ export default {
   "steamGuard.message": "STEAM GUARD! Use the Steam Mobile App to confirm your sign in...",
   "steamGuard.waiting": "Waiting for confirmation...",
   "steamGuard.email.title": "Steam Guard Email Code",
+  "steamGuard.email.message": "STEAM GUARD! Please enter the auth code sent to the email at {{provider}}",
+  "steamGuard.email.placeholder": "Code",
   "steamGuard.email.status": "Enter the code from your email.",
   "steamGuard.email.empty": "Enter the email code before submitting.",
   "steamGuard.email.sent": "[system] Steam Guard email code submitted.",
