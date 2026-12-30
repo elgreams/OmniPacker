@@ -278,9 +278,6 @@ pub fn archive_test_args(archive_or_first_volume: &Path, password: Option<&str>)
     ]
 }
 
-/// Calculates optimal 7-Zip compression arguments based on CPU cores.
-/// Prioritizes smallest file size with `-mx9` (ultra compression).
-/// Thread count is adapted to prevent system lockup on weak hardware.
 /// Checks whether a 7-Zip argument conflicts with flags managed by OmniPacker.
 /// Returns the matched prefix if blocked, or None if the arg is allowed.
 fn blocked_arg_prefix(arg: &str) -> Option<&'static str> {
@@ -326,6 +323,9 @@ fn contains_link(dir: &Path) -> bool {
     })
 }
 
+/// Calculates optimal 7-Zip compression arguments based on CPU cores.
+/// Prioritizes smallest file size with `-mx9` (ultra compression).
+/// Thread count is adapted to prevent system lockup on weak hardware.
 pub fn calculate_7z_compression_args(
     source_dir: &std::path::Path,
     output_archive: &std::path::Path,
@@ -503,24 +503,14 @@ fn emit_progress(app_handle: &AppHandle, percent: u8) {
     let _ = app_handle.emit("7z:progress", ProgressPayload { percent });
 }
 
+/// Reads the percentage 7-Zip puts at the start of a progress line, such as
+/// ` 11% 4 + data/file.pak`. Later ones are ignored: they're part of a file name.
 fn extract_percent(line: &str) -> Option<u8> {
-    let bytes = line.as_bytes();
-    for idx in (0..bytes.len()).rev() {
-        if bytes[idx] == b'%' {
-            let mut start = idx;
-            while start > 0 && bytes[start - 1].is_ascii_digit() {
-                start -= 1;
-            }
-            if start < idx {
-                if let Ok(value) = line[start..idx].parse::<u8>() {
-                    if value <= 100 {
-                        return Some(value);
-                    }
-                }
-            }
-        }
+    let (number, _) = line.trim_start().split_once('%')?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    None
+    number.parse().ok().filter(|percent| *percent <= 100)
 }
 
 fn is_progress_line(line: &str) -> bool {
@@ -816,6 +806,17 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn progress_ignores_percentages_in_file_names() {
+        assert_eq!(extract_percent("  0%"), Some(0));
+        assert_eq!(extract_percent(" 42% 17 + data/pak01.vpk"), Some(42));
+        assert_eq!(extract_percent(" 11% + src/save 97% done 1.bin"), Some(11));
+        assert_eq!(extract_percent("100%"), Some(100));
+        assert_eq!(extract_percent("+ save 97% done.bin"), None);
+        assert_eq!(extract_percent("%"), None);
+        assert_eq!(extract_percent(" 1"), None);
+    }
 
     #[test]
     fn split_size_adds_volume_arg_before_paths() {

@@ -2549,25 +2549,6 @@ const mapStatusToJobState = (payload) => {
   }
 };
 
-const extractCompressionPercent = (line) => {
-  const match = line.match(/(\d{1,3})%/);
-  if (!match) {
-    return null;
-  }
-  const value = Number(match[1]);
-  if (!Number.isFinite(value) || value < 0 || value > 100) {
-    return null;
-  }
-  return value;
-};
-
-const updateCompressionProgress = (job, line) => {
-  const percent = extractCompressionPercent(line);
-  if (percent !== null) {
-    setCompressionProgress(job, percent);
-  }
-};
-
 const setCompressionProgress = (job, percent) => {
   if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
     return;
@@ -3311,7 +3292,6 @@ if (tauriEvent?.listen) {
     const line = event.payload?.line ?? "";
     const stream = event.payload?.stream ? `[7z:${event.payload.stream}] ` : "[7z] ";
     pushJobLog(job, `${stream}${line}`, { forwardToDebug: false });
-    updateCompressionProgress(job, line);
     scheduleConsoleRender();
   });
 
