@@ -3456,6 +3456,9 @@ const startJob = async () => {
     jobToRun.status = "failed";
     pushJobLog(jobToRun, t("job.startFailed", { error }));
     jobState.runningJobId = null;
+    closeQrModal();
+    authState.rememberedUsername = null;
+    clearStoredTokenIfUnsaved();
     renderAll();
   }
 };
