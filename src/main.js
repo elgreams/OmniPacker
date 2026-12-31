@@ -2162,7 +2162,10 @@ const refreshOutputDirFromBackend = async () => {
   }
   try {
     const saved = await tauriInvoke("get_output_override");
-    settingsState.outputDir = saved || "";
+    // With no override the path is only remembered, for turning it back on.
+    if (saved) {
+      settingsState.outputDir = saved;
+    }
     settingsState.outputDirEnabled = Boolean(saved);
     saveSettings();
     if (outputDirToggle) {
@@ -4353,7 +4356,8 @@ if (compressionLevelSelect) {
 }
 
 // Commits the current output-dir field to the backend: clears the override when
-// disabled or empty, otherwise validates+saves the path. Reflects backend
+// disabled or empty (a disabled path is still remembered here), otherwise
+// validates+saves the path. Reflects backend
 // errors (missing/unwritable folder) inline; the previous folder stays in effect.
 const commitOutputDir = async () => {
   if (!tauriInvoke || !outputDirToggle) {
@@ -4365,8 +4369,8 @@ const commitOutputDir = async () => {
   if (!enabled || !path) {
     try {
       await tauriInvoke("clear_output_override");
-      settingsState.outputDirEnabled = enabled && Boolean(path);
-      settingsState.outputDir = enabled ? path : "";
+      settingsState.outputDirEnabled = false;
+      settingsState.outputDir = path;
       saveSettings();
       setOutputDirStatus("");
     } catch (error) {
