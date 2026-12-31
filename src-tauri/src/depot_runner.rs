@@ -168,6 +168,15 @@ impl RunningJobState {
         self.progress.reset();
     }
 
+    /// Takes over the state for a new job. The last job's staging folder has to
+    /// be forgotten: a cancel before this job has its own would delete it.
+    fn begin_job(&mut self, job_id: String) {
+        self.reset_parse_state();
+        self.download_started = false;
+        self.staging_dir = None;
+        self.job_id = Some(job_id);
+    }
+
     /// Hands a freshly started DepotDownloader to the job that started it, or
     /// gives it back if that job was cancelled in the meantime.
     fn attach_child(&mut self, job_id: &str, child: Child) -> Result<(), Child> {
@@ -1945,8 +1954,6 @@ pub fn run_depotdownloader(
         if guard.child.is_some() {
             return Err("DepotDownloader is already running".to_string());
         }
-        guard.reset_parse_state();
-        guard.download_started = false;
         // Forget a 7-Zip cancel left over from a previous job. Done here, at
         // job start, rather than right before compressing: the frontend routes
         // Cancel to 7-Zip as soon as the "compressing" status arrives, and a
@@ -1954,7 +1961,7 @@ pub fn run_depotdownloader(
         app_handle.state::<SevenZipRunnerState>().reset_cancel();
 
         let job_id = generate_job_id();
-        guard.job_id = Some(job_id.clone());
+        guard.begin_job(job_id.clone());
         job_id
     };
 
@@ -4003,6 +4010,19 @@ mod tests {
 
         guard.download_started = true;
         assert!(guard.cancel_refusal().is_some(), "finalizing");
+    }
+
+    #[test]
+    fn a_new_job_forgets_the_last_staging_folder() {
+        let state = DepotRunnerState::new();
+        let mut guard = state.inner.lock().unwrap();
+        guard.staging_dir = Some("last-job".into());
+        guard.download_started = true;
+
+        guard.begin_job("next".into());
+
+        assert!(guard.staging_dir.is_none());
+        assert!(guard.cancel_refusal().is_none());
     }
 
     #[test]
