@@ -317,24 +317,46 @@ fn contains_link(dir: &Path) -> bool {
 }
 
 /// 7-Zip on Windows drops the target of a link to a folder and stores an empty
-/// folder. It keeps the target of a file-type link, so swap those over before
+/// folder. It keeps the target of a file-type link, so swap those over while
 /// packing. Unpacked on Linux or macOS, they work as folder links again.
+/// Dropping this swaps back any that are still there, for a kept folder.
 #[cfg(windows)]
-pub fn retype_folder_links(dir: &Path) -> std::io::Result<()> {
-    use std::os::windows::fs::{symlink_file, FileTypeExt};
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let path = entry.path();
-        if kind.is_symlink_dir() {
-            let target = std::fs::read_link(&path)?;
-            std::fs::remove_dir(&path)?;
-            symlink_file(target, &path)?;
-        } else if kind.is_dir() {
-            retype_folder_links(&path)?;
+#[derive(Default)]
+pub struct RetypedLinks(Vec<std::path::PathBuf>);
+
+#[cfg(windows)]
+impl RetypedLinks {
+    pub fn retype(&mut self, dir: &Path) -> std::io::Result<()> {
+        use std::os::windows::fs::{symlink_file, FileTypeExt};
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_symlink_dir() {
+                let target = std::fs::read_link(&path)?;
+                std::fs::remove_dir(&path)?;
+                symlink_file(target, &path)?;
+                self.0.push(path);
+            } else if kind.is_dir() {
+                self.retype(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for RetypedLinks {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            // Fails when the folder was removed after packing: nothing to do
+            if let Ok(target) = std::fs::read_link(path) {
+                if std::fs::remove_file(path).is_ok() {
+                    let _ = std::os::windows::fs::symlink_dir(target, path);
+                }
+            }
         }
     }
-    Ok(())
 }
 
 /// Calculates optimal 7-Zip compression arguments based on CPU cores.
@@ -853,17 +875,26 @@ mod tests {
     /// Needs Developer Mode or an elevated shell to create links.
     #[cfg(windows)]
     #[test]
-    fn folder_links_are_retyped_without_touching_their_target() {
+    fn folder_links_are_retyped_and_restored() {
         use std::os::windows::fs::{symlink_dir, FileTypeExt};
         let dir = std::env::temp_dir().join(format!("omnipacker_dirlink_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("game/real")).unwrap();
         std::fs::write(dir.join("game/real/keep.txt"), "x").unwrap();
         let link = dir.join("game/link");
         symlink_dir("real", &link).unwrap();
-        retype_folder_links(&dir).unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink_file());
+        let kind = || std::fs::symlink_metadata(&link).unwrap().file_type();
+
+        let mut retyped = RetypedLinks::default();
+        retyped.retype(&dir).unwrap();
+        assert!(kind().is_symlink_file());
         assert_eq!(std::fs::read_link(&link).unwrap(), std::path::Path::new("real"));
-        assert!(dir.join("game/real/keep.txt").exists());
+        drop(retyped);
+        assert!(kind().is_symlink_dir());
+        assert!(link.join("keep.txt").exists());
+
+        // The folder is removed after packing, with the links still swapped
+        let mut retyped = RetypedLinks::default();
+        retyped.retype(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1624,8 +1624,10 @@ fn compress_output(
     );
     let redacted_args = redact_7z_password_args(&args);
     #[cfg(windows)]
+    let mut retyped_links = crate::zip_runner::RetypedLinks::default();
+    #[cfg(windows)]
     if args.iter().any(|arg| arg.eq_ignore_ascii_case("-snl")) {
-        crate::zip_runner::retype_folder_links(output_path).map_err(|err| {
+        retyped_links.retype(output_path).map_err(|err| {
             CompressionError::Failed(format!("Could not prepare folder links for 7-Zip: {err}"))
         })?;
     }
