@@ -316,6 +316,27 @@ fn contains_link(dir: &Path) -> bool {
     })
 }
 
+/// 7-Zip on Windows drops the target of a link to a folder and stores an empty
+/// folder. It keeps the target of a file-type link, so swap those over before
+/// packing. Unpacked on Linux or macOS, they work as folder links again.
+#[cfg(windows)]
+pub fn retype_folder_links(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_file, FileTypeExt};
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_symlink_dir() {
+            let target = std::fs::read_link(&path)?;
+            std::fs::remove_dir(&path)?;
+            symlink_file(target, &path)?;
+        } else if kind.is_dir() {
+            retype_folder_links(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Calculates optimal 7-Zip compression arguments based on CPU cores.
 /// Prioritizes smallest file size with `-mx9` (ultra compression).
 /// Thread count is adapted to prevent system lockup on weak hardware.
@@ -827,6 +848,23 @@ mod tests {
             .position(|a| a == "/tmp/out.7z")
             .expect("archive path present");
         assert!(v_idx < archive_idx, "-v must precede the archive path");
+    }
+
+    /// Needs Developer Mode or an elevated shell to create links.
+    #[cfg(windows)]
+    #[test]
+    fn folder_links_are_retyped_without_touching_their_target() {
+        use std::os::windows::fs::{symlink_dir, FileTypeExt};
+        let dir = std::env::temp_dir().join(format!("omnipacker_dirlink_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("game/real")).unwrap();
+        std::fs::write(dir.join("game/real/keep.txt"), "x").unwrap();
+        let link = dir.join("game/link");
+        symlink_dir("real", &link).unwrap();
+        retype_folder_links(&dir).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink_file());
+        assert_eq!(std::fs::read_link(&link).unwrap(), std::path::Path::new("real"));
+        assert!(dir.join("game/real/keep.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

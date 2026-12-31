@@ -1623,6 +1623,12 @@ fn compress_output(
         level,
     );
     let redacted_args = redact_7z_password_args(&args);
+    #[cfg(windows)]
+    if args.iter().any(|arg| arg.eq_ignore_ascii_case("-snl")) {
+        crate::zip_runner::retype_folder_links(output_path).map_err(|err| {
+            CompressionError::Failed(format!("Could not prepare folder links for 7-Zip: {err}"))
+        })?;
+    }
     // Measured now: the source folder is deleted once the archive is done.
     let source_bytes = crate::acf_generator::calculate_size_on_disk(output_path);
     let started = std::time::Instant::now();
