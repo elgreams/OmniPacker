@@ -83,6 +83,7 @@ const checkUpdateButton = document.getElementById("settings-check-update");
 const updateStatusLabel = document.getElementById("settings-update-status");
 const settingsVersionLabel = document.getElementById("settings-version");
 const steamGuardModalOverlay = document.querySelector(".steam-guard-modal-overlay");
+const steamGuardCancelButton = document.querySelector(".steam-guard-cancel");
 const steamGuardEmailOverlay = document.querySelector(".steam-guard-email-overlay");
 const steamGuardEmailMessage = document.querySelector(".steam-guard-email-message");
 const steamGuardEmailInput = document.querySelector(".steam-guard-email-input");
@@ -3498,6 +3499,10 @@ const cancelJob = async () => {
     return;
   }
 
+  await performCancel(job);
+};
+
+const performCancel = async (job) => {
   try {
     pushJobLog(job, t("job.canceling"));
     renderAll();
@@ -4073,6 +4078,19 @@ if (qrCloseButton) {
 if (qrCopyButton) {
   qrCopyButton.addEventListener("click", () => {
     void copyQrText();
+  });
+}
+
+// The sign-in window covers the Cancel button, so it has its own. Nothing has
+// been downloaded at this point, so there is no confirm step.
+if (steamGuardCancelButton) {
+  steamGuardCancelButton.addEventListener("click", () => {
+    closeSteamGuardModal();
+    const job = getRunningJob();
+    if (job) {
+      job.steamGuardPending = false;
+      void performCancel(job);
+    }
   });
 }
 
