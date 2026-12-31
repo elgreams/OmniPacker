@@ -116,6 +116,9 @@ struct RunningJobState {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     job_id: Option<String>,
+    // Set once the download itself is running. Until then a job with no process
+    // is only between steps and can still be cancelled.
+    download_started: bool,
     // Where the running job downloads to, for the cleanup when it's cancelled
     staging_dir: Option<PathBuf>,
     build_datetime_utc: Option<DateTime<Utc>>,
@@ -163,6 +166,31 @@ impl RunningJobState {
         self.failed_links = 0;
         self.last_depot_mentioned = None;
         self.progress.reset();
+    }
+
+    /// Hands a freshly started DepotDownloader to the job that started it, or
+    /// gives it back if that job was cancelled in the meantime.
+    fn attach_child(&mut self, job_id: &str, child: Child) -> Result<(), Child> {
+        if self.job_id.as_deref() != Some(job_id) {
+            return Err(child);
+        }
+        self.child = Some(child);
+        Ok(())
+    }
+
+    /// Why there's nothing to cancel, if there isn't.
+    fn cancel_refusal(&self) -> Option<&'static str> {
+        if self.child.is_some() {
+            None
+        } else if self.job_id.is_none() {
+            Some("DepotDownloader is not running")
+        } else if self.download_started {
+            // Downloaded and now finalizing. (Compression is cancelled through
+            // cancel_7zip; the frontend routes on the `compressing` status.)
+            Some("Job is finalizing and cannot be cancelled at this stage.")
+        } else {
+            None
+        }
     }
 }
 
@@ -321,6 +349,7 @@ impl DepotRunnerState {
                 child: None,
                 stdin: None,
                 job_id: None,
+                download_started: false,
                 staging_dir: None,
                 build_datetime_utc: None,
                 depot_timestamps: std::collections::HashMap::new(),
@@ -1917,6 +1946,7 @@ pub fn run_depotdownloader(
             return Err("DepotDownloader is already running".to_string());
         }
         guard.reset_parse_state();
+        guard.download_started = false;
         // Forget a 7-Zip cancel left over from a previous job. Done here, at
         // job start, rather than right before compressing: the frontend routes
         // Cancel to 7-Zip as soon as the "compressing" status arrives, and a
@@ -2110,9 +2140,15 @@ fn run_depotdownloader_worker(
     let stdin = child.stdin.take();
 
     if let Ok(mut guard) = state_handle.lock() {
-        guard.child = Some(child);
+        if let Err(mut child) = guard.attach_child(&job_id, child) {
+            // Cancelled while it was starting.
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = cleanup_staging_dir(&staging_dir);
+            return;
+        }
         guard.stdin = stdin;
-        guard.job_id = Some(job_id.clone());
+        guard.download_started = true;
         guard.staging_dir = Some(staging_dir.clone());
     }
 
@@ -2656,28 +2692,20 @@ pub fn cancel_depotdownloader(
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
 
-    let Some(child) = guard.child.as_mut() else {
-        // No child process. If a job_id is still set, the download finished and
-        // the job is in its post-download phase (metadata derivation /
-        // finalization / compression dispatch). Say so instead of the
-        // misleading "not running", so the frontend's cancel log explains why
-        // nothing was cancelled. (Compression itself is cancelled via
-        // cancel_7zip; the frontend routes on the `compressing` status.)
-        if guard.job_id.is_some() {
-            return Err(
-                "Job is finalizing and cannot be cancelled at this stage.".to_string(),
-            );
-        }
-        return Err("DepotDownloader is not running".to_string());
-    };
+    if let Some(reason) = guard.cancel_refusal() {
+        return Err(reason.to_string());
+    }
 
-    child
-        .kill()
-        .map_err(|err| format!("Failed to terminate DepotDownloader: {err}"))?;
-
-    let status = child
-        .wait()
-        .map_err(|err| format!("Failed to await DepotDownloader shutdown: {err}"))?;
+    // Between steps there's no process to stop; the worker gives up when it
+    // finds its job ID gone.
+    if let Some(child) = guard.child.as_mut() {
+        child
+            .kill()
+            .map_err(|err| format!("Failed to terminate DepotDownloader: {err}"))?;
+        child
+            .wait()
+            .map_err(|err| format!("Failed to await DepotDownloader shutdown: {err}"))?;
+    }
 
     guard.child = None;
     guard.stdin = None;
@@ -2687,7 +2715,6 @@ pub fn cancel_depotdownloader(
 
     // Emit "cancelled" (not "exited") so the frontend halts the whole queue
     // rather than auto-advancing to the next job as it does on a normal exit.
-    let _ = status;
     emit_status(&app_handle, "cancelled", None, &job_id);
 
     // Clean up staging directory on cancellation
@@ -2913,9 +2940,14 @@ fn run_preflight_before_download(
         let mut guard = state
             .lock()
             .map_err(|_| "Failed to lock DepotDownloader state".to_string())?;
-        guard.child = Some(child);
+        if let Err(mut child) = guard.attach_child(job_id, child) {
+            // Cancelled while it was starting.
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&preflight_dir);
+            return Ok(());
+        }
         guard.stdin = stdin;
-        guard.job_id = Some(job_id.to_string());
         guard.staging_dir = Some(staging_dir.to_path_buf());
     }
 
@@ -3958,6 +3990,41 @@ mod tests {
         let depots = vec![depot("228989", None), depot("228990", None)];
         assert_eq!(select_primary_depot(&depots, "1", |_| true), "228989");
         assert_eq!(select_primary_depot(&[], "1", |_| true), "");
+    }
+
+    #[test]
+    fn cancel_works_between_steps_but_not_after_the_download() {
+        let state = DepotRunnerState::new();
+        let mut guard = state.inner.lock().unwrap();
+        assert!(guard.cancel_refusal().is_some(), "no job");
+
+        guard.job_id = Some("job".into());
+        assert!(guard.cancel_refusal().is_none(), "before the download");
+
+        guard.download_started = true;
+        assert!(guard.cancel_refusal().is_some(), "finalizing");
+    }
+
+    #[test]
+    fn a_cancelled_job_does_not_get_its_new_process_attached() {
+        // Any program will do; this one is the test binary only listing tests.
+        let spawn = || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--list")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let state = DepotRunnerState::new();
+        let mut guard = state.inner.lock().unwrap();
+
+        let mut cancelled = guard.attach_child("job", spawn()).unwrap_err();
+        cancelled.wait().unwrap();
+        assert!(guard.child.is_none() && guard.job_id.is_none());
+
+        guard.job_id = Some("job".into());
+        assert!(guard.attach_child("job", spawn()).is_ok());
+        guard.child.take().unwrap().wait().unwrap();
     }
 
     #[test]
