@@ -1193,6 +1193,9 @@ const importProfileFromFile = (file) => {
       setTemplateStatus(t("template.error.loadFailed", { error: message }));
       return;
     }
+    if (!(await confirmDiscardScratchpad())) {
+      return;
+    }
     // Load the imported blocks into the scratchpad and prompt to name/save.
     templateState.blocks = blocks;
     templateState.dirty = true;
