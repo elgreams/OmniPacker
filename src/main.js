@@ -41,7 +41,7 @@ const consoleOutput = document.querySelector(".console-output");
 const qrModalOverlay = document.querySelector(".qr-modal-overlay");
 const qrModalOutput = document.querySelector(".qr-modal-output");
 const qrCopyButton = document.querySelector(".qr-copy-button");
-const qrCloseButton = document.querySelector(".qr-close-button");
+const qrCancelButton = document.querySelector(".qr-cancel-button");
 const settingsButton = document.querySelector(".settings-button");
 const settingsModalOverlay = document.querySelector(".settings-modal-overlay");
 const settingsCloseButton = document.querySelector(".settings-close-button");
@@ -91,7 +91,7 @@ const steamGuardEmailInput = document.querySelector(".steam-guard-email-input");
 const steamGuardEmailSubmitButton = document.querySelector(
   ".steam-guard-email-submit",
 );
-const steamGuardEmailCloseButton = document.querySelector(".steam-guard-email-close");
+const steamGuardEmailCancelButton = document.querySelector(".steam-guard-email-cancel");
 const steamGuardEmailStatus = document.querySelector(".steam-guard-email-status");
 const steamGuardCodeTitle = document.querySelector(".steam-guard-code-title");
 const steamGuardCodeIcon = document.querySelector(".steam-guard-code-icon");
@@ -3136,7 +3136,6 @@ if (tauriEvent?.listen) {
       return;
     }
     appendLogToJob(job, event.payload);
-    updateQrCapture(job, event.payload);
     if (
       event.payload?.line?.includes(
         "Couldn't find any depots to download for app",
@@ -3144,6 +3143,12 @@ if (tauriEvent?.listen) {
     ) {
       pushJobLog(job, t("dd.noDepots"));
     }
+    // Output still arriving after a job ended must not reopen a sign-in window.
+    if (!isRunningJob(job.id)) {
+      scheduleConsoleRender();
+      return;
+    }
+    updateQrCapture(job, event.payload);
     if (job.qrEnabled && qrLoginSuccessMatches(event.payload?.line ?? "")) {
       rememberQrLogin(job, event.payload?.line ?? "");
       closeQrModal();
@@ -4141,37 +4146,37 @@ if (qrLoginToggle) {
   syncQrLogin();
 }
 
-if (qrCloseButton) {
-  qrCloseButton.addEventListener("click", closeQrModal);
-}
-
 if (qrCopyButton) {
   qrCopyButton.addEventListener("click", () => {
     void copyQrText();
   });
 }
 
-// The sign-in window covers the Cancel button, so it has its own. Nothing has
-// been downloaded at this point, so there is no confirm step.
-if (steamGuardCancelButton) {
-  steamGuardCancelButton.addEventListener("click", () => {
-    closeSteamGuardModal();
-    const job = getRunningJob();
-    if (job) {
-      job.steamGuardPending = false;
-      void performCancel(job);
-    }
-  });
-}
+// The sign-in windows cover the Cancel button, so each has its own. Only hiding
+// one would leave the job waiting with no way back to it. Nothing has been
+// downloaded at this point, so there is no confirm step.
+const cancelSignIn = (closeModal) => () => {
+  closeModal();
+  const job = getRunningJob();
+  if (job) {
+    void performCancel(job);
+  }
+};
+
+qrCancelButton?.addEventListener("click", cancelSignIn(closeQrModal));
+steamGuardCancelButton?.addEventListener(
+  "click",
+  cancelSignIn(closeSteamGuardModal),
+);
+steamGuardEmailCancelButton?.addEventListener(
+  "click",
+  cancelSignIn(closeSteamGuardEmailModal),
+);
 
 if (steamGuardEmailSubmitButton) {
   steamGuardEmailSubmitButton.addEventListener("click", () => {
     void submitSteamGuardEmailCode();
   });
-}
-
-if (steamGuardEmailCloseButton) {
-  steamGuardEmailCloseButton.addEventListener("click", closeSteamGuardEmailModal);
 }
 
 if (steamGuardEmailInput) {
