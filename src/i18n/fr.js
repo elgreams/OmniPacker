@@ -8,6 +8,7 @@ export default {
   "queue.noReorder": "Impossible de réorganiser/supprimer pendant l'exécution",
   "queue.atTop": "Déjà en haut",
   "queue.atBottom": "Déjà en bas",
+  "queue.retry": "Réessayer",
   "queue.appId": "AppID {{appId}}",
   "queue.appIdInvalid": "Veuillez saisir un AppID Steam numérique avant de l'ajouter à la file.",
   "queue.meta": "Branche : {{branch}} • OS : {{os}}",

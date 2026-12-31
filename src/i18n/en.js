@@ -8,6 +8,7 @@ export default {
   "queue.noReorder": "Cannot reorder/remove while running",
   "queue.atTop": "Already at top",
   "queue.atBottom": "Already at bottom",
+  "queue.retry": "Try again",
   "queue.appId": "AppID {{appId}}",
   "queue.appIdInvalid": "Please enter a numeric Steam AppID before adding to the queue.",
   "queue.meta": "Branch: {{branch}} • OS: {{os}}",

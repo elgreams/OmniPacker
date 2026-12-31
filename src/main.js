@@ -2043,6 +2043,20 @@ const removeJob = (jobId) => {
   }
 };
 
+// Puts a cancelled or failed job back in line with the same settings. Login
+// details are read from the form again when it starts.
+const retryJob = (jobId) => {
+  if (isQueueRunning()) {
+    return;
+  }
+  const job = jobState.jobs.get(jobId);
+  if (job?.status !== "cancelled" && job?.status !== "failed") {
+    return;
+  }
+  resetJobForRetry(job);
+  jobState.selectedJobId = jobId;
+};
+
 const clearQueuedJobs = () => {
   if (isQueueRunning()) {
     alert(t("alert.clearQueue"));
@@ -3924,6 +3938,21 @@ const renderQueue = () => {
 
     controls.appendChild(upButton);
     controls.appendChild(downButton);
+    if (job.status === "failed" || job.status === "cancelled") {
+      const retryButton = document.createElement("button");
+      retryButton.type = "button";
+      retryButton.className = "queue-btn queue-btn-retry";
+      retryButton.textContent = "\u21BB";
+      retryButton.disabled = queueRunning;
+      retryButton.title = queueRunning ? t("queue.running") : t("queue.retry");
+      retryButton.setAttribute("aria-label", t("queue.retry"));
+      retryButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        retryJob(job.id);
+        renderAll();
+      });
+      controls.appendChild(retryButton);
+    }
     controls.appendChild(removeButton);
 
     top.appendChild(status);

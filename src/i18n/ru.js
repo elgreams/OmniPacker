@@ -8,6 +8,7 @@ export default {
   "queue.noReorder": "Нельзя менять порядок/удалять во время выполнения",
   "queue.atTop": "Уже вверху",
   "queue.atBottom": "Уже внизу",
+  "queue.retry": "Повторить",
   "queue.appId": "AppID {{appId}}",
   "queue.appIdInvalid": "Пожалуйста, введите числовой Steam AppID перед добавлением в очередь.",
   "queue.meta": "Ветка: {{branch}} • ОС: {{os}}",

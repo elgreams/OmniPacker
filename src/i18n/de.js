@@ -8,6 +8,7 @@ export default {
   "queue.noReorder": "Reihenfolge/Entfernen während der Ausführung nicht möglich",
   "queue.atTop": "Bereits ganz oben",
   "queue.atBottom": "Bereits ganz unten",
+  "queue.retry": "Erneut versuchen",
   "queue.appId": "AppID {{appId}}",
   "queue.appIdInvalid": "Bitte eine numerische Steam-AppID eingeben, bevor sie zur Warteschlange hinzugefügt wird.",
   "queue.meta": "Branch: {{branch}} • OS: {{os}}",

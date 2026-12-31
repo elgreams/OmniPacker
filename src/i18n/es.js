@@ -8,6 +8,7 @@ export default {
   "queue.noReorder": "No se puede reordenar/eliminar mientras se ejecuta",
   "queue.atTop": "Ya está arriba",
   "queue.atBottom": "Ya está abajo",
+  "queue.retry": "Reintentar",
   "queue.appId": "AppID {{appId}}",
   "queue.appIdInvalid": "Introduce un AppID de Steam numérico antes de añadir a la cola.",
   "queue.meta": "Rama: {{branch}} • SO: {{os}}",
