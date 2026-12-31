@@ -131,6 +131,7 @@ export default {
   "settings.splitPresetDvd": "4.7 GB (DVD)",
   "settings.splitPresetCustom": "Benutzerdefiniert…",
   "settings.splitArchiveHint": "Teilt die Ausgabe in mehrere Teile (archive.7z.001, .002, …) der gewählten Größe auf. Zum Zusammenfügen die .001-Datei entpacken.",
+  "settings.splitCustomInvalid": "Gib eine ganze Zahl ein. Bis dahin wird das Archiv nicht aufgeteilt.",
   "settings.defaultQrLogin": "Standardmäßig QR-Login verwenden",
   "settings.uploaderName": "Uploader-Name:",
   "settings.uploaderNameHint": "Wird für den {{username}}-Token in Vorlagen verwendet.",

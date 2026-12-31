@@ -70,6 +70,7 @@ const splitSizePreset = document.getElementById("split-size-preset");
 const splitCustomRow = document.getElementById("split-custom-row");
 const splitCustomSize = document.getElementById("split-custom-size");
 const splitCustomUnit = document.getElementById("split-custom-unit");
+const splitCustomWarning = document.getElementById("split-custom-warning");
 const defaultQrToggle = document.getElementById("default-qr-toggle");
 const languageSelect = document.getElementById("language-select");
 const saveLoginButton = document.querySelector(".save-login-button");
@@ -1505,8 +1506,8 @@ const resolveSplitVolumeSize = () => {
     return "";
   }
   if (settingsState.splitSizePreset === "custom") {
-    const value = parseInt(settingsState.splitCustomSize, 10);
-    if (!Number.isFinite(value) || value <= 0) {
+    const value = Number(settingsState.splitCustomSize);
+    if (!Number.isInteger(value) || value <= 0) {
       return "";
     }
     const unit = settingsState.splitCustomUnit === "g" ? "g" : "m";
@@ -1561,6 +1562,13 @@ const syncUploadDateUI = () => {
 // The size can be picked while splitting is off; only the checkbox turns it on.
 const syncSplitArchiveUI = () => {
   splitCustomRow?.classList.toggle("active", splitSizePreset?.value === "custom");
+  if (splitCustomWarning) {
+    splitCustomWarning.hidden = !(
+      settingsState.splitArchiveEnabled &&
+      settingsState.splitSizePreset === "custom" &&
+      !resolveSplitVolumeSize()
+    );
+  }
 };
 
 const syncCompressionPasswordUI = (shouldFocus = false) => {
@@ -4461,6 +4469,7 @@ if (customCompressionArgsInput) {
 if (splitArchiveToggle) {
   splitArchiveToggle.addEventListener("change", () => {
     settingsState.splitArchiveEnabled = splitArchiveToggle.checked;
+    syncSplitArchiveUI();
     saveSettings();
   });
 }
@@ -4476,6 +4485,7 @@ if (splitSizePreset) {
 if (splitCustomSize) {
   splitCustomSize.addEventListener("input", () => {
     settingsState.splitCustomSize = splitCustomSize.value;
+    syncSplitArchiveUI();
     saveSettings();
   });
 }

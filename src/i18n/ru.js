@@ -131,6 +131,7 @@ export default {
   "settings.splitPresetDvd": "4.7 ГБ (DVD)",
   "settings.splitPresetCustom": "Другой…",
   "settings.splitArchiveHint": "Разделяет вывод на несколько томов (archive.7z.001, .002, …) выбранного размера. Для сборки распакуйте файл .001.",
+  "settings.splitCustomInvalid": "Введите целое число. Пока оно не введено, архив не будет разделён.",
   "settings.defaultQrLogin": "QR-вход по умолчанию",
   "settings.uploaderName": "Имя загрузившего:",
   "settings.uploaderNameHint": "Используется для токена {{username}} в шаблонах.",
