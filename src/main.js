@@ -93,6 +93,8 @@ const steamGuardEmailSubmitButton = document.querySelector(
 );
 const steamGuardEmailCloseButton = document.querySelector(".steam-guard-email-close");
 const steamGuardEmailStatus = document.querySelector(".steam-guard-email-status");
+const steamGuardCodeTitle = document.querySelector(".steam-guard-code-title");
+const steamGuardCodeIcon = document.querySelector(".steam-guard-code-icon");
 const templateEditorButton = document.querySelector(".template-editor-button");
 const templateModalOverlay = document.querySelector(".template-modal-overlay");
 const templateCloseButton = document.querySelector(".template-close-button");
@@ -208,6 +210,8 @@ const outputConflictState = {
 };
 
 const steamGuardEmailState = {
+  // "email", or "app" for a code from the authenticator app.
+  kind: "email",
   jobId: null,
   provider: "",
   busy: false,
@@ -2233,24 +2237,38 @@ const setSteamGuardEmailBusy = (busy) => {
   }
 };
 
+const steamGuardCodeKey = (name) =>
+  `steamGuard.${steamGuardEmailState.kind}.${name}`;
+
 const updateSteamGuardEmailMessage = (line) => {
   if (!steamGuardEmailMessage) {
     return;
   }
   const provider = extractSteamGuardEmailProvider(line);
   steamGuardEmailState.provider = provider;
-  steamGuardEmailMessage.textContent = t("steamGuard.email.message", { provider });
+  steamGuardEmailMessage.textContent =
+    steamGuardEmailState.kind === "email" && !provider
+      ? t("steamGuard.email.messageNoProvider")
+      : t(steamGuardCodeKey("message"), { provider });
 };
 
-const openSteamGuardEmailModal = (line, jobId) => {
+const openSteamGuardEmailModal = (kind, line, jobId) => {
+  steamGuardEmailState.kind = kind;
   steamGuardEmailState.jobId = jobId || null;
+  if (steamGuardCodeTitle) {
+    steamGuardCodeTitle.dataset.i18n = steamGuardCodeKey("title");
+    steamGuardCodeTitle.textContent = t(steamGuardCodeKey("title"));
+  }
+  if (steamGuardCodeIcon) {
+    steamGuardCodeIcon.textContent = kind === "app" ? "\u{1F512}" : "\u{1F4E7}";
+  }
   setSteamGuardEmailBusy(false);
   updateSteamGuardEmailMessage(line);
   if (steamGuardEmailInput) {
     steamGuardEmailInput.value = "";
   }
   if (steamGuardEmailStatus) {
-    steamGuardEmailStatus.textContent = t("steamGuard.email.status");
+    steamGuardEmailStatus.textContent = t(steamGuardCodeKey("status"));
   }
   steamGuardEmailOverlay?.classList.add("active");
   steamGuardEmailInput?.focus();
@@ -2300,7 +2318,7 @@ const requestSteamGuardEmailRetry = (job) => {
   steamGuardEmailRetryState.requested = true;
   steamGuardEmailRetryState.jobId = job.id;
   job.steamGuardEmailPending = false;
-  pushJobLog(job, t("steamGuard.email.incorrect"));
+  pushJobLog(job, t(steamGuardCodeKey("incorrect")));
   closeSteamGuardEmailModal();
   renderAll();
 
@@ -2323,7 +2341,7 @@ const submitSteamGuardEmailCode = async () => {
   const code = steamGuardEmailInput?.value?.trim() ?? "";
   if (!code) {
     if (steamGuardEmailStatus) {
-      steamGuardEmailStatus.textContent = t("steamGuard.email.empty");
+      steamGuardEmailStatus.textContent = t(steamGuardCodeKey("empty"));
     }
     return;
   }
@@ -2343,16 +2361,16 @@ const submitSteamGuardEmailCode = async () => {
     setSteamGuardEmailBusy(true);
     await tauriInvoke("submit_steam_guard_code", { code });
     if (job) {
-      pushJobLog(job, t("steamGuard.email.sent"));
+      pushJobLog(job, t(steamGuardCodeKey("sent")));
       job.steamGuardEmailPending = false;
     }
     closeSteamGuardEmailModal();
   } catch (error) {
     if (job) {
-      pushJobLog(job, t("steamGuard.email.failed", { error }));
+      pushJobLog(job, t(steamGuardCodeKey("failed"), { error }));
     }
     if (steamGuardEmailStatus) {
-      steamGuardEmailStatus.textContent = t("steamGuard.email.failed", { error });
+      steamGuardEmailStatus.textContent = t(steamGuardCodeKey("failed"), { error });
     }
     setSteamGuardEmailBusy(false);
   }
@@ -2447,12 +2465,20 @@ const steamGuardPromptMatches = (line) => {
   return line.includes("STEAM GUARD!") && line.includes("Steam Mobile App");
 };
 
-const steamGuardEmailPromptMatches = (line) => {
+// Which Steam Guard code a line asks for, if any. Mirrors CODE_PROMPTS in
+// depot_runner.rs.
+const steamGuardCodePromptKind = (line) => {
   const lower = line.toLowerCase();
-  return (
-    lower.includes("steam guard") &&
-    lower.includes("auth code sent to the email at")
-  );
+  if (lower.includes("auth code from your authenticator app")) {
+    return "app";
+  }
+  if (
+    lower.includes("auth code sent to the email at") ||
+    lower.includes("authentication code sent to your email address")
+  ) {
+    return "email";
+  }
+  return null;
 };
 
 const steamGuardEmailFailureMatches = (line) =>
@@ -2467,7 +2493,7 @@ const steamGuardEmailInvalidCodeMatches = (line) => {
 
 const extractSteamGuardEmailProvider = (line) => {
   const match = line.match(/email at ([^:]+):?/i);
-  return match ? match[1].trim() : "email";
+  return match ? match[1].trim() : "";
 };
 
 // Detects successful login confirmation after Steam Guard
@@ -3120,9 +3146,10 @@ if (tauriEvent?.listen) {
       closeSteamGuardModal();
     }
 
-    if (steamGuardEmailPromptMatches(logLine)) {
+    const codeKind = steamGuardCodePromptKind(logLine);
+    if (codeKind) {
       job.steamGuardEmailPending = true;
-      openSteamGuardEmailModal(logLine, job.id);
+      openSteamGuardEmailModal(codeKind, logLine, job.id);
     }
     if (steamGuardEmailFailureMatches(logLine)) {
       job.steamGuardEmailPending = false;

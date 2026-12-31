@@ -3034,6 +3034,23 @@ fn run_preflight_before_download(
     Ok(())
 }
 
+/// Parts of DepotDownloader's prompts for a Steam Guard code (by email or from
+/// the authenticator app). The prompts end without a line break, so they have to
+/// be picked out before the line is finished.
+const CODE_PROMPTS: [&str; 3] = [
+    "auth code sent to the email at",
+    "authentication code sent to your email address",
+    "auth code from your authenticator app",
+];
+
+fn has_code_prompt(pending: &[u8]) -> bool {
+    CODE_PROMPTS.iter().any(|prompt| {
+        pending
+            .windows(prompt.len())
+            .any(|window| window == prompt.as_bytes())
+    })
+}
+
 fn spawn_log_reader(
     app_handle: AppHandle,
     stream: impl std::io::Read + Send + 'static,
@@ -3041,9 +3058,6 @@ fn spawn_log_reader(
     job_id: String,
 ) -> thread::JoinHandle<()> {
     let stream_name = tag.to_string();
-    const EMAIL_PROMPT: &str =
-        "STEAM GUARD! Please enter the auth code sent to the email at";
-
     // Open the diagnostic log before spawning the thread (no-op unless --debug)
     let mut log = DebugLog::new(&app_handle, &format!("dd-{tag}"));
 
@@ -3103,11 +3117,7 @@ fn spawn_log_reader(
                 maybe_update_progress(&app_handle, &line, &job_id);
             }
 
-            if !prompt_emitted
-                && pending
-                    .windows(EMAIL_PROMPT.len())
-                    .any(|window| window == EMAIL_PROMPT.as_bytes())
-            {
+            if !prompt_emitted && has_code_prompt(&pending) {
                 let mut line_bytes = std::mem::take(&mut pending);
                 if let Some(b'\r') = line_bytes.last() {
                     line_bytes.pop();
@@ -3137,9 +3147,6 @@ fn spawn_preflight_reader(
     output: Arc<Mutex<Vec<String>>>,
 ) -> thread::JoinHandle<()> {
     let stream_name = tag.to_string();
-    const EMAIL_PROMPT: &str =
-        "STEAM GUARD! Please enter the auth code sent to the email at";
-
     let mut log = DebugLog::new(&app_handle, &format!("dd-preflight-{tag}"));
 
     thread::spawn(move || {
@@ -3171,11 +3178,7 @@ fn spawn_preflight_reader(
                 emit_log(&app_handle, &stream_name, &line, &job_id);
             }
 
-            if !prompt_emitted
-                && pending
-                    .windows(EMAIL_PROMPT.len())
-                    .any(|window| window == EMAIL_PROMPT.as_bytes())
-            {
+            if !prompt_emitted && has_code_prompt(&pending) {
                 let mut line_bytes = std::mem::take(&mut pending);
                 if let Some(b'\r') = line_bytes.last() {
                     line_bytes.pop();
@@ -3499,7 +3502,24 @@ mod tests {
     use super::{
         depot_sort_key, is_stale_build, map_os_selection, select_primary_depot, DepotInfo,
         is_progress_line, parse_progress_line, parse_verify_line, DepotRunnerState, DownloadProgress,
+        has_code_prompt,
     };
+
+    #[test]
+    fn code_prompts_are_recognized_without_a_line_break() {
+        for prompt in [
+            "STEAM GUARD! Please enter the auth code sent to the email at a***@b.com: ",
+            "STEAM GUARD! Please enter your 2-factor auth code from your authenticator app: ",
+            "Please enter your 2 factor auth code from your authenticator app: ",
+            "Please enter the authentication code sent to your email address: ",
+        ] {
+            assert!(has_code_prompt(prompt.as_bytes()), "{prompt}");
+        }
+        assert!(!has_code_prompt(b"Logging 'user' into Steam3..."));
+        assert!(!has_code_prompt(
+            b"STEAM GUARD! Use the Steam Mobile App to confirm your sign in..."
+        ));
+    }
 
     #[test]
     fn depot_name_ladder() {
