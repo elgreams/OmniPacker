@@ -38,7 +38,7 @@ fn ensure_writable_dir(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_appimage_env() -> bool {
+pub(crate) fn is_appimage_env() -> bool {
     std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some()
 }
 
